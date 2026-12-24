@@ -1,0 +1,10 @@
+﻿bin/
+obj/
+build/
+publish/
+.vs/
+*.user
+*.obj
+*.lib
+*.exp
+*.pdb

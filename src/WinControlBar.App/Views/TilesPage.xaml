@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="WinControlBar.App.Views.TilesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid Padding="24,12,24,24" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="14" HorizontalAlignment="Stretch">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="TlTitleText" Text="系统卡片与亮度控制" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TlDescText" Text="此处管理每张系统卡片的显示/隐藏与亮度模式；调整卡片顺序请直接回到「总览与预览」主页拖动。"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="16,14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="TlMaxRowsTitleText" Text="最多显示行数" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TlMaxRowsDescText" Text="限制一屏最多显示 1–5 行，超出时自然滑动浏览"
+                                       FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ComboBox x:Name="MaxRowsCombo" Grid.Column="1" MinWidth="96" VerticalAlignment="Center" SelectionChanged="MaxRowsCombo_SelectionChanged">
+                            <ComboBoxItem x:Name="Row1Item" Tag="1" Content="1 行" />
+                            <ComboBoxItem x:Name="Row2Item" Tag="2" Content="2 行" />
+                            <ComboBoxItem x:Name="Row3Item" Tag="3" Content="3 行" />
+                            <ComboBoxItem x:Name="Row4Item" Tag="4" Content="4 行" />
+                            <ComboBoxItem x:Name="Row5Item" Tag="5" Content="5 行" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
+
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="16,14">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="TlBrightTitleText" Text="亮度条控制方式" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock x:Name="TlBrightDescText" Text="系统自带亮度条仅支持笔记本内屏 WMI，可按显示器情况自由指定："
+                                   FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="BrightnessModeCombo" HorizontalAlignment="Stretch" MinWidth="0" SelectionChanged="BrightnessModeCombo_SelectionChanged">
+                                <ComboBoxItem x:Name="BrightOffItem" Tag="off" Content="关闭" />
+                                <ComboBoxItem x:Name="BrightDdcHlItem" Tag="ddc_hl" Content="DDC/CI 高级" />
+                                <ComboBoxItem x:Name="BrightDdcVcpItem" Tag="ddc_vcp" Content="DDC/CI VCP 0x10" />
+                                <ComboBoxItem x:Name="BrightGammaItem" Tag="gamma" Content="驱动 Gamma" />
+                                <ComboBoxItem x:Name="BrightOverlayItem" Tag="overlay" Content="软件半透明遮罩" />
+                            </ComboBox>
+                            <Button x:Name="ProbeBtn" Grid.Column="1" Content="检测支持" Click="ProbeBrightness_Click" />
+                        </Grid>
+
+                        <TextBlock x:Name="BrightnessProbeResult" FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <Grid Margin="0,4,0,0" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="TlListTitleText" Text="原生卡片显示开关" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                    <Button x:Name="RescanTilesBtn" Grid.Column="1" Click="RescanTiles_Click" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                            <TextBlock x:Name="TlRescanText" Text="重新读取" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+                <StackPanel x:Name="TilesListPanel" Spacing="8" HorizontalAlignment="Stretch" />
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

@@ -1,0 +1,45 @@
+#define MyAppName "WinControlBar"
+#define MyAppVersion "11.26300.2612.2403"
+#define MyAppPublisher "WinControlBar"
+#define MyAppExeName "WinControlBar.exe"
+#define PublishSrc "..\src\WinControlBar.App\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\publish"
+
+[Setup]
+AppId={{8D4F62C0-3B2E-4E9B-9A74-574342303230}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\publish
+OutputBaseFilename=WinControlBar-Setup-{#MyAppVersion}-x64
+Compression=lzma2/normal
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+SetupIconFile=..\WinControlBar.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "autostart"; Description: "Launch WinControlBar silently at Windows sign-in"; GroupDescription: "Startup:"; Flags: unchecked
+
+[Files]
+Source: "{#PublishSrc}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "WinControlBar"; ValueData: """{app}\{#MyAppExeName}"" --background"; Flags: uninsdeletevalue; Tasks: autostart
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
