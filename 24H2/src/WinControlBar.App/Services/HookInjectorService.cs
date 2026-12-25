@@ -1,0 +1,297 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace WinControlBar.App.Services;
+
+public sealed class HookInjectorService : IDisposable
+{
+    private static readonly Guid ClsidWinControlBarHook = new("C4B1A920-6E54-4B3D-9A1F-802411260001");
+
+    [DllImport("Windows.UI.Xaml.dll", CharSet = CharSet.Unicode)]
+    private static extern int InitializeXamlDiagnosticsEx(
+        string endPointName,
+        uint pid,
+        string wszDllXamlDiagnostics,
+        string wszTAPDllName,
+        Guid tapClsid,
+        string wszInitializationData);
+
+    private readonly ConfigService _configService;
+    private readonly PeriodicTimer _timer = new(TimeSpan.FromMilliseconds(1500));
+    private readonly CancellationTokenSource _cts = new();
+    private int _attachedPid;
+    private string _attachedProcessName = "";
+    private string _statusMessage = Loc.T("status_waiting");
+
+    private int _lastExplorerPid;
+    private readonly List<DateTime> _explorerRestarts = new();
+    private bool _suppressCrashCheck;
+    private bool _detached;
+
+    public bool IsConnected => _attachedPid > 0;
+    public int AttachedPid => _attachedPid;
+    public string AttachedProcessName => _attachedProcessName;
+    public string StatusMessage => _statusMessage;
+
+    public event Action? StatusChanged;
+    public event Action<string, string>? NotificationRequested;
+
+    public HookInjectorService(ConfigService configService)
+    {
+        _configService = configService;
+        _lastExplorerPid = GetExplorerPid();
+        Loc.LanguageChanged += RefreshLocalizedStatus;
+    }
+
+    public string HookDllPath => Path.Combine(AppContext.BaseDirectory, "WinControlBar.Hook.dll");
+
+    public void StartWatching()
+    {
+        _ = Task.Run(WatchLoopAsync);
+    }
+
+    private void RefreshLocalizedStatus()
+    {
+        if (_detached)
+            UpdateStatus(Loc.T("status_detached"));
+        else if (_attachedPid > 0)
+            UpdateStatus(string.Format(Loc.T("status_connected"), _attachedProcessName, _attachedPid));
+        else
+            UpdateStatus(Loc.T("status_waiting"));
+    }
+
+    public void ResumeFromDetached()
+    {
+        if (!_detached) return;
+        _detached = false;
+        _ = Task.Run(() => TryAttach());
+    }
+
+    public async Task DetachTakeoverAsync()
+    {
+        _suppressCrashCheck = true;
+        _detached = true;
+        _configService.Current.Enabled = false;
+        _configService.Save(notifyHook: true);
+
+        int oldPid = _attachedPid;
+        _attachedPid = 0;
+        _attachedProcessName = "";
+
+        try
+        {
+            if (oldPid > 0)
+            {
+                try
+                {
+                    var old = Process.GetProcessById(oldPid);
+                    if (!old.HasExited) old.Kill(false);
+                }
+                catch { }
+            }
+            else
+            {
+                foreach (var name in new[] { "ShellHost" })
+                {
+                    foreach (var p in Process.GetProcessesByName(name))
+                    {
+                        try { p.Kill(false); } catch { }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        await Task.Delay(300);
+        UpdateStatus(Loc.T("status_detached"));
+        _suppressCrashCheck = false;
+    }
+
+    private void CheckExplorerCrashGuard()
+    {
+        if (_suppressCrashCheck || !_configService.Current.Enabled)
+        {
+            _lastExplorerPid = GetExplorerPid();
+            return;
+        }
+
+        int curPid = GetExplorerPid();
+        if (curPid <= 0) return;
+
+        if (_lastExplorerPid > 0 && curPid != _lastExplorerPid)
+        {
+            var now = DateTime.UtcNow;
+            _explorerRestarts.RemoveAll(t => (now - t).TotalSeconds > 30.0);
+            _explorerRestarts.Add(now);
+
+            if (_explorerRestarts.Count >= 2)
+            {
+                _explorerRestarts.Clear();
+                _configService.Current.Enabled = false;
+                _configService.Save(notifyHook: true);
+                NotificationRequested?.Invoke(Loc.T("crash_title"), Loc.T("crash_body"));
+            }
+        }
+        _lastExplorerPid = curPid;
+    }
+
+    private async Task WatchLoopAsync()
+    {
+        TryAttach();
+        try
+        {
+            while (await _timer.WaitForNextTickAsync(_cts.Token))
+            {
+                CheckExplorerCrashGuard();
+                if (_detached) continue;
+
+                if (_attachedPid > 0)
+                {
+                    try
+                    {
+                        var p = Process.GetProcessById(_attachedPid);
+                        if (!p.HasExited) continue;
+                    }
+                    catch { }
+                    _attachedPid = 0;
+                    _attachedProcessName = "";
+                    UpdateStatus(Loc.T("status_restarting"));
+                }
+                TryAttach();
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    public bool TryAttach()
+    {
+        if (!File.Exists(HookDllPath))
+        {
+            UpdateStatus(string.Format(Loc.T("status_missing_dll"), Path.GetFileName(HookDllPath)));
+            return false;
+        }
+
+        Process? target = FindTargetProcess("ShellHost");
+        if (target == null)
+        {
+            UpdateStatus(Loc.T("status_no_target"));
+            return false;
+        }
+
+        if (_attachedPid == target.Id) return true;
+
+        try
+        {
+            int hr = InitializeXamlDiagnosticsEx(
+                "VisualDiagConnection1",
+                (uint)target.Id,
+                "",
+                HookDllPath,
+                ClsidWinControlBarHook,
+                ConfigService.DataDir);
+
+            if (hr == 0)
+            {
+                _attachedPid = target.Id;
+                _attachedProcessName = target.ProcessName + ".exe";
+                UpdateStatus(string.Format(Loc.T("status_connected"), _attachedProcessName, _attachedPid));
+                _configService.SignalHookReload();
+                return true;
+            }
+
+            UpdateStatus(string.Format(Loc.T("status_failed"), target.ProcessName + ".exe", hr));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus(string.Format(Loc.T("status_exception"), ex.Message));
+            return false;
+        }
+    }
+
+    public async Task ResetAndReconnectAsync()
+    {
+        _suppressCrashCheck = true;
+        _detached = false;
+        UpdateStatus(Loc.T("status_resetting"));
+        int oldPid = _attachedPid;
+        _attachedPid = 0;
+        _attachedProcessName = "";
+
+        try
+        {
+            if (oldPid > 0)
+            {
+                try
+                {
+                    var old = Process.GetProcessById(oldPid);
+                    if (!old.HasExited) old.Kill(false);
+                }
+                catch { }
+            }
+            else
+            {
+                foreach (var name in new[] { "ShellHost" })
+                {
+                    foreach (var p in Process.GetProcessesByName(name))
+                    {
+                        try { p.Kill(false); } catch { }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        await Task.Delay(700);
+        for (int i = 0; i < 6; i++)
+        {
+            await Task.Delay(500);
+            if (TryAttach()) break;
+        }
+        _suppressCrashCheck = false;
+    }
+
+    public static void OpenControlCenter()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("ms-actioncenter:controlcenter//") { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private static int GetExplorerPid()
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName("explorer");
+            return procs.FirstOrDefault(p => !p.HasExited)?.Id ?? 0;
+        }
+        catch { return 0; }
+    }
+
+    private static Process? FindTargetProcess(string name)
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName(name);
+            return procs.FirstOrDefault(p => !p.HasExited);
+        }
+        catch { return null; }
+    }
+
+    private void UpdateStatus(string msg)
+    {
+        if (_statusMessage == msg) return;
+        _statusMessage = msg;
+        StatusChanged?.Invoke();
+    }
+
+    public void Dispose()
+    {
+        Loc.LanguageChanged -= RefreshLocalizedStatus;
+        _cts.Cancel();
+        _timer.Dispose();
+        _cts.Dispose();
+    }
+}
