@@ -1,7 +1,7 @@
-# WinControlBar
+# WinControlBar · 21H2-23H2
 
 <p align="center">
-  <strong>Native-grade Windows 11 Control Center (Quick Settings) customization engine</strong><br/>
+  <strong>Windows 11 21H2-23H2 (Build 22000-26099)</strong><br/>
   <a href="#english">English</a> · <a href="#简体中文">简体中文</a>
 </p>
 
@@ -9,68 +9,58 @@
 
 ## English
 
-**WinControlBar** is a standalone WinUI 3 + C++/WinRT utility targeting **Windows 11** on **x64** and **ARM64**. Rather than replacing the system Control Center with a third-party clone or modifying system binaries, it attaches to the live Quick Settings visual tree at runtime and reshapes its presentation non-destructively.
+**Supported versions: Windows 11 21H2-23H2 (Build 22000-26099).** If your Windows version is outside this range, do not install it.
 
 ### How It Works
 
-WinControlBar is split into two components: a WinUI 3 configurator/watchdog (`WinControlBar.exe`) and a lightweight native COM TAP DLL (`WinControlBar.Hook.dll`).
+WinControlBar consists of two parts: the WinUI 3 configuration and watchdog app (`WinControlBar.exe`) and a lightweight native COM TAP DLL (`WinControlBar.Hook.dll`).
 
-1. **Sanctioned XAML Diagnostics Injection (`InitializeXamlDiagnosticsEx`)**
-   - `WinControlBar.exe` locates the active Quick Settings host process (`ShellExperienceHost.exe` on Windows 11 21H2–23H2) and calls Microsoft's documented `InitializeXamlDiagnosticsEx` API to load `WinControlBar.Hook.dll` as an `IObjectWithSite` / `IVisualTreeServiceCallback2` TAP (Test Automation Provider).
-   - No system files are patched, no API hooks or inline detours are installed, and no third-party injection framework is required. Disabling or detaching takeover restores the stock Control Center immediately.
-   - An in-process epoch counter (`s_activeHookEpoch`) and DOM idempotency checks ensure only a single active hook instance operates on `ShellExperienceHost.exe`, preventing duplicate wrappers or orphaned UI nodes across re-attaches.
+1. **Runtime attachment via official XAML Diagnostics (`InitializeXamlDiagnosticsEx`)**
+   - The main app locates the Quick Settings host process (`ShellExperienceHost.exe` on 21H2-23H2), calls Microsoft's public `InitializeXamlDiagnosticsEx` API to load `WinControlBar.Hook.dll`, and observes and modifies the live visual tree via `IObjectWithSite` + `IVisualTreeServiceCallback2`.
+   - Doesn't modify system files, use inline hooks, or rely on third-party injection frameworks; turning off or detaching takeover restores the stock Quick Settings right away.
+   - Maintains an in-process active epoch (`s_activeHookEpoch`) with idempotent visual-tree checks, ensuring only one hook instance runs inside a given `ShellExperienceHost.exe` process and preventing repeated attachments from stacking or nesting elements.
 
-2. **Non-Destructive `ItemsSource` Filtering & Unified Interleaved Layout**
-   - `ControlCenter.dll` assumes every item inside `RootGridView.ItemsSource` is a genuine `ControlCenter.QuickActionViewModel`. Inserting foreign objects directly into `ItemsSource` causes access violations inside `ControlCenter.dll`.
-   - WinControlBar snapshots the original `IObservableVector`, subscribes to its `VectorChanged` events (to pick up dynamically added hardware tiles such as Color Profile or Rotation Lock), and binds a filtered/reordered observable vector containing **only real native ViewModels**.
-   - Custom quick-action tiles are rendered on a synchronized `Canvas` layer interleaved via a unified slot index (`tileOrder`), while native tiles are shifted cleanly using `TranslateTransform` (with native Quick Settings drag-to-reorder disabled to avoid visual-state fights).
+2. **Non-destructive `ItemsSource` filtering and unified mixed layout**
+   - The system's `ControlCenter.dll` strictly assumes every item in `RootGridView.ItemsSource` is a native `ControlCenter.QuickActionViewModel`; inserting non-native objects directly triggers an access violation.
+   - WinControlBar keeps the original `IObservableVector` and listens to its `VectorChanged` event (capturing dynamic hardware tiles such as color profile and rotation lock in real time), while binding a filtered and reordered collection containing **only genuine native ViewModels**.
+   - Custom tiles are drawn on a separate synchronized `Canvas` layer and interleaved with native tiles using a unified slot sequence (`tileOrder`); native tiles shift cleanly out of the way via `TranslateTransform` (in-panel dragging is also disabled to avoid visual state conflicts).
 
-3. **Decoupled Outer `ScrollViewer` (Natural Scrolling)**
-   - Windows 11's `ControlCenter.dll` hardcodes a 2-row (`192px`) page stride on `RootGridView`'s internal `ScrollViewer`, snapping scroll offsets back to page boundaries whenever row count is customized.
-   - WinControlBar strips `RootGridView`'s internal `ScrollViewer` via a minimal `<ItemsPresenter/>` `ControlTemplate` (saved and restored on detach) and wraps both `RootGridView` and the custom-tile `Canvas` inside a clean outer `ScrollViewer` with `SnapPointsType::None`. Both layers scroll together on the composition thread with zero drift and no snap-back.
+3. **Stripping the inner `ScrollViewer` for smooth, natural scrolling**
+   - Microsoft's stock `ControlCenter.dll` hardcodes 2-row (`192px`) paged snap-back on `RootGridView`'s internal `ScrollViewer`, which conflicts with the scroll position when using a custom row count.
+   - WinControlBar strips `RootGridView`'s inner `ScrollViewer` with a minimal `<ItemsPresenter/>` template (fully restored on exit), then wraps both `RootGridView` and the custom tile layer in a single outer `ScrollViewer` (with snap points disabled) for compositor-synced scrolling with zero drift and no snap-back.
 
-4. **Shell & Layout Fixes**
-   - **Top-bar jitter suppression**: Subclasses `ControlCenterWindow` (`WM_WINDOWPOSCHANGING`) against `rcMonitor` to eliminate vertical jump/jitter when third-party top bars (such as MyDockFinder) reserve top work-area height.
-   - **L2 header alignment**: Clears the default `154px` template `MinWidth` on `L2Frame` `ToggleSwitch` headers (Wi-Fi / Bluetooth submenus) so the switch aligns flush to the right edge on cold start.
-   - **Footer coexistence**: Measures left-side native elements in `FooterGrid` (e.g., laptop battery indicator) and offsets custom footer buttons past them.
+4. **Shell and layout fixes**
+   - **Top-bar anti-jitter**: Subclasses `ControlCenterWindow` on `WM_WINDOWPOSCHANGING` and aligns it against `rcMonitor`, eliminating the downward jitter when opening Quick Settings alongside third-party top bars like MyDockFinder.
+   - **Submenu header toggle alignment**: Removes the default `154px` `MinWidth` reservation inside the `ToggleSwitch` template at the top of `L2Frame`, fixing the toggle drifting away from the right edge on the first cold-start open of the WLAN / Bluetooth submenu.
+   - **Automatic footer clearance**: Dynamically measures the width occupied by native left-side elements in `FooterGrid` (such as the laptop battery indicator) and shifts custom footer buttons automatically to the right of them.
 
-5. **Brightness Backends & Crash Protection**
-   - Injects a native-styled `Slider` row above `SlidersGroup` inside `L1Grid` (cloned from the live Volume slider's `Style` and measured geometry), backed by user-selectable `DDC/CI` (High-Level / VCP `0x10`), GDI `GammaRamp`, or a click-through software dim overlay.
-   - Monitors `explorer.exe` PIDs in the background; if Explorer restarts twice within 30 seconds while takeover is active, takeover is automatically disabled and a localized notification is raised.
-
-### Key Capabilities
-
-- Hide/show native Quick Settings tiles, set visible rows (1–5), and reorder native + custom tiles via drag-and-drop preview.
-- Add, edit, and place custom buttons (tile grid or footer, max 3 footer buttons) with system Fluent icons or auto-cropped monochrome dark/light custom PNG icons.
-- Optional brightness slider for external/desktop monitors, bilingual UI (English / Simplified Chinese), WinUI 3 tray menu, and one-click Reset / Detach takeover.
+5. **Brightness control and crash protection**
+   - Clones the native volume slider's `Slider.Style` and pixel geometry inside `L1Grid` to insert a matching brightness slider above it, supporting on-demand switching between `DDC/CI` (Advanced / VCP `0x10`), driver `GammaRamp`, and a software dimming overlay.
+   - Monitors `explorer.exe` in the background: if Explorer restarts twice in a row within 30 seconds while takeover is active, takeover turns off automatically and sends a system notification.
 
 ### Build Requirements
 
-- Windows 11 SDK (`10.0.26100.0` or newer) + MSVC Build Tools (`x64` and/or `ARM64` C++20 toolset)
+- Windows 11 SDK (`10.0.26100.0` or later) + MSVC Build Tools (`x64` / `ARM64` C++20 toolchain)
 - .NET 10 SDK (`net10.0-windows10.0.22621.0`)
-- Inno Setup 6 (optional, for packaging installers)
+- Inno Setup 6 (optional, for building the installer)
 
 ```bat
 build.bat x64
 build.bat arm64
 ```
 
-### Copyright
-
-© [FrostPeak Studio](https://frostpeak.studio)
-
 ---
 
 ## 简体中文
 
-**WinControlBar** 是一款面向 **Windows 11**、支持 **x64** 与 **ARM64** 的原生风格控制中心自定义工具。它不修改系统文件、不重造假控制中心，而是在运行时无痕接入系统控制中心的 XAML 视觉树，在不破坏原生二级菜单与触控逻辑的前提下重塑界面。
+**适用范围：Windows 11 21H2-23H2（Build 22000-26099）。** 如果你的系统版本不在这个范围内，请不要安装。
 
 ### 实现原理
 
 WinControlBar 由两部分组成：WinUI 3 配置与守护主程序（`WinControlBar.exe`）以及轻量化原生 COM TAP 动态库（`WinControlBar.Hook.dll`）。
 
 1. **基于官方 XAML Diagnostics 的运行时接入（`InitializeXamlDiagnosticsEx`）**
-   - 主程序定位当前控制中心宿主进程（Windows 11 21H2–23H2 为 `ShellExperienceHost.exe`），调用微软公开的 `InitializeXamlDiagnosticsEx` 接口加载 `WinControlBar.Hook.dll`，以 `IObjectWithSite` + `IVisualTreeServiceCallback2` 的方式监听并操作实时视觉树。
+   - 主程序定位当前控制中心宿主进程（21H2-23H2 为 `ShellExperienceHost.exe`），调用微软公开的 `InitializeXamlDiagnosticsEx` 接口加载 `WinControlBar.Hook.dll`，以 `IObjectWithSite` + `IVisualTreeServiceCallback2` 的方式监听并操作实时视觉树。
    - 不篡改系统文件、不做 Inline Hook、不依赖第三方注入框架；关闭或退出接管即可立刻还原为原装控制中心。
    - 进程内维护活跃代号（`s_activeHookEpoch`）与视觉树幂等校验，确保同一 `ShellExperienceHost.exe` 内始终只有一个 Hook 实例接管，避免重复附加导致节点叠加或套娃。
 
@@ -92,12 +82,6 @@ WinControlBar 由两部分组成：WinUI 3 配置与守护主程序（`WinContro
    - 在 `L1Grid` 中克隆原生音量条 `Slider.Style` 与像素几何尺寸，在音量条上方插入统一风格的亮度条，支持按需切换 `DDC/CI`（高级 / VCP `0x10`）、驱动 `GammaRamp` 与软件半透明遮罩。
    - 后台监控 `explorer.exe` 进程状态：若接管开启期间资源管理器在 30 秒内连续重启 2 次，自动关闭接管并发送系统通知。
 
-### 主要功能
-
-- 自由显示/隐藏原生卡片、自定义显示行数（1–5 行），在主界面预览区拖拽完成原生与自定义卡片的统一排序。
-- 添加/编辑自定义按钮（卡片区或底部栏），支持调用全部系统 `Segoe Fluent Icons` 图标，或导入本地图片自动居中裁切为正方形并生成适配深浅色的黑白单色图标。
-- 外接显示器亮度条、中英双语实时切换、原生 WinUI 3 托盘右键菜单与一键重置/退出接管。
-
 ### 编译环境
 
 - Windows 11 SDK（`10.0.26100.0` 及以上）+ MSVC Build Tools（`x64` / `ARM64` C++20 工具链）
@@ -108,7 +92,3 @@ WinControlBar 由两部分组成：WinUI 3 配置与守护主程序（`WinContro
 build.bat x64
 build.bat arm64
 ```
-
-### 版权
-
-© [FrostPeak Studio](https://frostpeak.studio)
