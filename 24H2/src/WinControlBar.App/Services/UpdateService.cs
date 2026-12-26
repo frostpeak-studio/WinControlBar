@@ -43,12 +43,12 @@ public sealed class UpdateCheckResult
 public sealed class UpdateService
 {
     public const string CurrentTag = "24H2";
-    public const string CurrentVersion = "11.26300.2612.2606";
+    public const string CurrentVersion = "11.26300.2612.2727";
     public const uint MinSupportedBuild = 26100;
     public const uint MaxSupportedBuild = 26399;
 
     public const string CompatTableUrl = "https://raw.githubusercontent.com/frostpeak-studio/WinControlBar/main/compatibility.json";
-    public const string ReleaseTagApiFormat = "https://api.github.com/repos/frostpeak-studio/WinControlBar/releases/tags/{0}";
+    public const string ReleasesListApiUrl = "https://api.github.com/repos/frostpeak-studio/WinControlBar/releases?per_page=30";
     public const string ReleasesPageUrl = "https://github.com/frostpeak-studio/WinControlBar/releases";
 
     private static readonly HttpClient Http = CreateHttpClient();
@@ -176,8 +176,7 @@ public sealed class UpdateService
             string targetTag = matched.Tag.Trim();
             bool isCrossEdition = !string.Equals(targetTag, CurrentTag, StringComparison.OrdinalIgnoreCase);
 
-            string apiUrl = string.Format(ReleaseTagApiFormat, Uri.EscapeDataString(targetTag));
-            using var resp = await Http.GetAsync(apiUrl);
+            using var resp = await Http.GetAsync(ReleasesListApiUrl);
             if (!resp.IsSuccessStatusCode)
             {
                 throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
@@ -185,53 +184,86 @@ public sealed class UpdateService
 
             string json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            string releaseUrl = root.TryGetProperty("html_url", out var urlProp) && urlProp.ValueKind == JsonValueKind.String
-                ? urlProp.GetString() ?? ReleasesPageUrl
-                : ReleasesPageUrl;
-
-            string releaseName = root.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
-                ? nameProp.GetString() ?? ""
-                : "";
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidOperationException("Invalid GitHub releases response");
+            }
 
             string archSuffix = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "-arm64.exe" : "-x64.exe";
+            string releaseUrl = ReleasesPageUrl;
             string downloadUrl = "";
-            string matchedAssetName = "";
+            string remoteVerStr = "";
+            Version? bestVersion = null;
+            bool foundRelease = false;
 
-            if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
+            foreach (var rel in doc.RootElement.EnumerateArray())
             {
-                string fallbackUrl = "";
-                string fallbackName = "";
-                foreach (var asset in assetsProp.EnumerateArray())
-                {
-                    string aName = asset.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
-                    string aUrl = asset.TryGetProperty("browser_download_url", out var au) ? au.GetString() ?? "" : "";
-                    if (string.IsNullOrEmpty(aUrl)) continue;
+                if (rel.TryGetProperty("draft", out var draftProp) && draftProp.ValueKind == JsonValueKind.True) continue;
+                if (rel.TryGetProperty("prerelease", out var preProp) && preProp.ValueKind == JsonValueKind.True) continue;
 
-                    if (aName.EndsWith(archSuffix, StringComparison.OrdinalIgnoreCase))
+                string relTag = rel.TryGetProperty("tag_name", out var tagProp) && tagProp.ValueKind == JsonValueKind.String
+                    ? tagProp.GetString()?.Trim() ?? ""
+                    : "";
+                if (!TagMatchesEdition(relTag, targetTag)) continue;
+
+                string relHtmlUrl = rel.TryGetProperty("html_url", out var urlProp) && urlProp.ValueKind == JsonValueKind.String
+                    ? urlProp.GetString() ?? ReleasesPageUrl
+                    : ReleasesPageUrl;
+
+                string relName = rel.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+                    ? nameProp.GetString() ?? ""
+                    : "";
+
+                string candDownloadUrl = "";
+                string candAssetName = "";
+                if (rel.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
+                {
+                    string fallbackUrl = "";
+                    string fallbackName = "";
+                    foreach (var asset in assetsProp.EnumerateArray())
                     {
-                        matchedAssetName = aName;
-                        downloadUrl = aUrl;
-                        break;
+                        string aName = asset.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
+                        string aUrl = asset.TryGetProperty("browser_download_url", out var au) ? au.GetString() ?? "" : "";
+                        if (string.IsNullOrEmpty(aUrl)) continue;
+
+                        if (aName.EndsWith(archSuffix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            candAssetName = aName;
+                            candDownloadUrl = aUrl;
+                            break;
+                        }
+                        if (string.IsNullOrEmpty(fallbackUrl) && aName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            fallbackName = aName;
+                            fallbackUrl = aUrl;
+                        }
                     }
-                    if (string.IsNullOrEmpty(fallbackUrl) && aName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrEmpty(candDownloadUrl) && !string.IsNullOrEmpty(fallbackUrl))
                     {
-                        fallbackName = aName;
-                        fallbackUrl = aUrl;
+                        candAssetName = fallbackName;
+                        candDownloadUrl = fallbackUrl;
                     }
                 }
-                if (string.IsNullOrEmpty(downloadUrl) && !string.IsNullOrEmpty(fallbackUrl))
+
+                string candVerStr = ExtractVersion(relTag);
+                if (string.IsNullOrEmpty(candVerStr)) candVerStr = ExtractVersion(candAssetName);
+                if (string.IsNullOrEmpty(candVerStr)) candVerStr = ExtractVersion(relName);
+                Version.TryParse(candVerStr, out var candVer);
+
+                if (!foundRelease ||
+                    (candVer != null && (bestVersion == null || candVer > bestVersion)))
                 {
-                    matchedAssetName = fallbackName;
-                    downloadUrl = fallbackUrl;
+                    foundRelease = true;
+                    bestVersion = candVer;
+                    remoteVerStr = candVerStr;
+                    downloadUrl = candDownloadUrl;
+                    releaseUrl = relHtmlUrl;
                 }
             }
 
-            string remoteVerStr = ExtractVersion(matchedAssetName);
-            if (string.IsNullOrEmpty(remoteVerStr))
+            if (!foundRelease)
             {
-                remoteVerStr = ExtractVersion(releaseName);
+                throw new HttpRequestException($"No release found for {targetTag}");
             }
 
             UpdateCheckState state;
@@ -299,6 +331,12 @@ public sealed class UpdateService
         {
             Interlocked.Exchange(ref _isChecking, 0);
         }
+    }
+
+    private static bool TagMatchesEdition(string releaseTag, string editionTag)
+    {
+        if (string.IsNullOrWhiteSpace(releaseTag) || string.IsNullOrWhiteSpace(editionTag)) return false;
+        return releaseTag.StartsWith(editionTag, StringComparison.OrdinalIgnoreCase) && releaseTag.Length > editionTag.Length;
     }
 
     private async Task<List<CompatibilityEntry>> FetchCompatibilityTableAsync()

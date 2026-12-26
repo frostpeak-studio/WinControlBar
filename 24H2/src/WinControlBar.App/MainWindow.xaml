@@ -29,7 +29,6 @@
             PaneDisplayMode="Auto"
             CompactModeThresholdWidth="720"
             ExpandedModeThresholdWidth="980"
-            OpenPaneLength="188"
             CompactPaneLength="48"
             SelectionChanged="NavView_SelectionChanged">
             <NavigationView.MenuItems>

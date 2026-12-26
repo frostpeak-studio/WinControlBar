@@ -11,6 +11,13 @@ struct CustomActionConfig {
     std::wstring actionType;
     std::wstring target;
     std::wstring placement;
+    std::wstring folderId;
+    std::wstring folderActionType;
+    std::wstring folderActionTitle;
+    std::wstring webhookMethod = L"POST";
+    std::wstring webhookHeaders;
+    std::wstring webhookBody;
+    std::wstring monitorSpeed = L"medium";
     bool closeBeforeExecute = false;
     bool runAsAdmin = false;
     bool enabled = true;
@@ -18,6 +25,7 @@ struct CustomActionConfig {
 
 struct HookConfig {
     bool enabled = true;
+    std::wstring language;
     bool hidePager = false;
     bool rememberScrollPosition = false;
     bool hideDisabledBrightnessSliders = false;

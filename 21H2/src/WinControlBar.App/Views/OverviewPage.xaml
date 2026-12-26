@@ -105,94 +105,212 @@
 
             <StackPanel x:Name="PreviewSection" Grid.Row="0" Grid.Column="1" Spacing="10" HorizontalAlignment="Stretch">
                 <TextBlock x:Name="OvPreviewTitleText" Text="实时布局与拖拽排序" Style="{StaticResource SubtitleTextBlockStyle}" />
-                <TextBlock x:Name="OvPreviewDescText" Text="使用接管后不支持在快速设置中拖动图标，但你可以在此处进行设置。"
-                           FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                <StackPanel Spacing="2">
+                    <TextBlock x:Name="OvPreviewDescText" Text="使用接管后不支持在快速设置中拖动图标，但你可以在此处进行设置。"
+                               FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="OvPreviewLegendText" Text="高亮卡片为系统自带图标，点击文件夹可进入二级页面拖拽排序。"
+                               FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
 
                 <Border Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}"
                         BorderThickness="1" CornerRadius="12" HorizontalAlignment="Stretch" MaxWidth="356">
-                    <StackPanel>
-                        <Grid Padding="14,14,14,8">
-                            <GridView x:Name="PreviewGridView"
-                                      SelectionMode="None"
-                                      CanDragItems="True"
-                                      CanReorderItems="True"
-                                      AllowDrop="True"
-                                      IsItemClickEnabled="False"
-                                      DragItemsCompleted="PreviewGridView_DragItemsCompleted"
-                                      HorizontalAlignment="Center">
-                                <GridView.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" />
-                                    </ItemsPanelTemplate>
-                                </GridView.ItemsPanel>
-                                <GridView.ItemContainerStyle>
-                                    <Style TargetType="GridViewItem">
-                                        <Setter Property="Margin" Value="5,4,5,6" />
-                                        <Setter Property="Padding" Value="0" />
-                                        <Setter Property="MinWidth" Value="0" />
-                                        <Setter Property="MinHeight" Value="0" />
-                                    </Style>
-                                </GridView.ItemContainerStyle>
-                                <GridView.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Width="94" Spacing="4" HorizontalAlignment="Center">
-                                            <Border Width="94" Height="46" CornerRadius="4"
-                                                    Background="{Binding TileBackground}"
-                                                    BorderBrush="{Binding TileBorderBrush}"
-                                                    BorderThickness="1">
-                                                <Grid>
-                                                    <FontIcon Glyph="{Binding Glyph}" FontSize="15"
-                                                              Foreground="{Binding IconForeground}"
-                                                              Visibility="{Binding GlyphVisibility}"
-                                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                    <Image Source="{Binding CustomImageSource}" Width="16" Height="16"
-                                                           Stretch="Uniform"
-                                                           Visibility="{Binding ImageVisibility}"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Grid>
+
+                        <StackPanel x:Name="MainPreviewPanel">
+                            <Grid Padding="14,14,14,8">
+                                <GridView x:Name="PreviewGridView"
+                                          SelectionMode="None"
+                                          CanDragItems="True"
+                                          CanReorderItems="True"
+                                          AllowDrop="True"
+                                          IsItemClickEnabled="True"
+                                          ItemClick="PreviewGridView_ItemClick"
+                                          DragItemsCompleted="PreviewGridView_DragItemsCompleted"
+                                          HorizontalAlignment="Center">
+                                    <GridView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" />
+                                        </ItemsPanelTemplate>
+                                    </GridView.ItemsPanel>
+                                    <GridView.ItemContainerStyle>
+                                        <Style TargetType="GridViewItem">
+                                            <Setter Property="Margin" Value="5,4,5,6" />
+                                            <Setter Property="Padding" Value="0" />
+                                            <Setter Property="MinWidth" Value="0" />
+                                            <Setter Property="MinHeight" Value="0" />
+                                        </Style>
+                                    </GridView.ItemContainerStyle>
+                                    <GridView.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Width="94" Spacing="4" HorizontalAlignment="Center">
+                                                <Border Width="94" Height="46" CornerRadius="4"
+                                                        Background="{Binding TileBackground}"
+                                                        BorderBrush="{Binding TileBorderBrush}"
+                                                        BorderThickness="1">
+                                                    <Grid>
+                                                        <StackPanel Orientation="Horizontal" Spacing="6"
+                                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                    Visibility="{Binding SingleContentVisibility}">
+                                                            <Grid>
+                                                                <FontIcon Glyph="{Binding Glyph}" FontSize="15"
+                                                                          Foreground="{Binding IconForeground}"
+                                                                          Visibility="{Binding GlyphVisibility}"
+                                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                <Image Source="{Binding CustomImageSource}" Width="16" Height="16"
+                                                                       Stretch="Uniform"
+                                                                       Visibility="{Binding ImageVisibility}"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Grid>
+                                                            <FontIcon Glyph="&#xE76C;" FontSize="10"
+                                                                      Foreground="{Binding IconForeground}"
+                                                                      Visibility="{Binding ChevronVisibility}"
+                                                                      VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                        <Grid Visibility="{Binding SplitContentVisibility}">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="1" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Grid Grid.Column="0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                <FontIcon Glyph="{Binding Glyph}" FontSize="15"
+                                                                          Foreground="{Binding IconForeground}"
+                                                                          Visibility="{Binding GlyphVisibility}"
+                                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                <Image Source="{Binding CustomImageSource}" Width="16" Height="16"
+                                                                       Stretch="Uniform"
+                                                                       Visibility="{Binding ImageVisibility}"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Grid>
+                                                            <Border Grid.Column="1" Width="1" VerticalAlignment="Stretch"
+                                                                    Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                                            <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11"
+                                                                      Foreground="{Binding IconForeground}"
+                                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBlock Text="{Binding Title}" FontSize="11"
+                                                           TextAlignment="Center" HorizontalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </GridView.ItemTemplate>
+                                </GridView>
+                            </Grid>
+
+                            <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    BorderThickness="0,1,0,0" Padding="16,10">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE767;" FontSize="15" VerticalAlignment="Center" />
+                                    <Slider Grid.Column="1" Value="72" Maximum="100" IsHitTestVisible="False" VerticalAlignment="Center" />
+                                    <FontIcon Grid.Column="2" Glyph="&#xE9E9;" FontSize="13" VerticalAlignment="Center"
+                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <Border Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    BorderThickness="0,1,0,0" CornerRadius="0,0,12,12" Padding="10,6" Height="46">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel x:Name="PreviewFooterPanel" Grid.Column="0"
+                                                Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+                                    <Button Grid.Column="1" Width="34" Height="34" Padding="0"
+                                            Background="Transparent" BorderThickness="0" IsHitTestVisible="False">
+                                        <FontIcon Glyph="&#xE713;" FontSize="15" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <Grid x:Name="FolderPreviewPanel" Visibility="Collapsed" MinHeight="260">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    BorderThickness="0,0,0,1" Padding="10,10,14,10">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0"
+                                            Click="FolderPreviewBack_Click">
+                                        <FontIcon Glyph="&#xE72B;" FontSize="13" />
+                                    </Button>
+                                    <TextBlock x:Name="FolderPreviewTitleText" Grid.Column="1"
+                                               Style="{StaticResource BodyStrongTextBlockStyle}"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </Border>
+
+                            <Grid Grid.Row="1" Padding="12,10,12,12">
+                                <TextBlock x:Name="FolderPreviewEmptyText"
+                                           Text="此文件夹内暂无已启用的按钮"
+                                           FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Visibility="Collapsed" TextWrapping="Wrap" />
+                                <ListView x:Name="FolderPreviewListView"
+                                          SelectionMode="None"
+                                          CanDragItems="True"
+                                          CanReorderItems="True"
+                                          AllowDrop="True"
+                                          IsItemClickEnabled="False"
+                                          DragItemsCompleted="FolderPreviewListView_DragItemsCompleted">
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="Padding" Value="0" />
+                                            <Setter Property="Margin" Value="0,0,0,6" />
+                                            <Setter Property="MinHeight" Value="0" />
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                    BorderThickness="1" CornerRadius="6" Padding="12,10">
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Grid Width="18" Height="18" VerticalAlignment="Center">
+                                                        <FontIcon Glyph="{Binding Glyph}" FontSize="15"
+                                                                  Visibility="{Binding GlyphVisibility}"
+                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        <Image Source="{Binding CustomImageSource}" Width="16" Height="16"
+                                                               Stretch="Uniform"
+                                                               Visibility="{Binding ImageVisibility}"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13"
+                                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                    <FontIcon Grid.Column="2" Glyph="&#xE700;" FontSize="12"
+                                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                              VerticalAlignment="Center" />
                                                 </Grid>
                                             </Border>
-                                            <TextBlock Text="{Binding Title}" FontSize="11"
-                                                       TextAlignment="Center" HorizontalAlignment="Center"
-                                                       TextTrimming="CharacterEllipsis" MaxLines="1" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </GridView.ItemTemplate>
-                            </GridView>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </Grid>
                         </Grid>
-
-                        <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                BorderThickness="0,1,0,0" Padding="16,10">
-                            <Grid ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="&#xE767;" FontSize="15" VerticalAlignment="Center" />
-                                <Slider Grid.Column="1" Value="72" Maximum="100" IsHitTestVisible="False" VerticalAlignment="Center" />
-                                <FontIcon Grid.Column="2" Glyph="&#xE9E9;" FontSize="13" VerticalAlignment="Center"
-                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </Grid>
-                        </Border>
-
-                        <Border Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                BorderThickness="0,1,0,0" CornerRadius="0,0,12,12" Padding="10,6" Height="46">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel x:Name="PreviewFooterPanel" Grid.Column="0"
-                                            Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
-                                <Button Grid.Column="1" Width="34" Height="34" Padding="0"
-                                        Background="Transparent" BorderThickness="0" IsHitTestVisible="False">
-                                    <FontIcon Glyph="&#xE713;" FontSize="15" />
-                                </Button>
-                            </Grid>
-                        </Border>
-                    </StackPanel>
+                    </Grid>
                 </Border>
             </StackPanel>
         </Grid>

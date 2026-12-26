@@ -79,11 +79,18 @@ public sealed class ConfigService
         Save(notifyHook: false);
     }
 
+    private readonly object _saveLock = new();
+
     public void Save(bool notifyHook = true)
     {
-        Directory.CreateDirectory(DataDir);
-        var json = JsonSerializer.Serialize(Current, JsonOpts);
-        File.WriteAllText(ConfigPath, json);
+        lock (_saveLock)
+        {
+            Directory.CreateDirectory(DataDir);
+            var json = JsonSerializer.Serialize(Current, JsonOpts);
+            string tmpPath = ConfigPath + ".tmp";
+            File.WriteAllText(tmpPath, json);
+            File.Move(tmpPath, ConfigPath, overwrite: true);
+        }
         if (notifyHook)
         {
             SignalHookReload();
@@ -129,9 +136,9 @@ public sealed class ConfigService
                             result.Add(new KnownTileInfo
                             {
                                 Id = d.Id,
-                                Title = Loc.IsZh
-                                    ? (string.IsNullOrWhiteSpace(d.Title) ? known.Title : d.Title)
-                                    : Loc.TileTitle(d.Id, string.IsNullOrWhiteSpace(d.Title) ? known.Title : d.Title),
+                                Title = !string.IsNullOrWhiteSpace(d.Title)
+                                    ? d.Title
+                                    : Loc.TileTitle(d.Id, known.Title),
                                 Glyph = known.Glyph,
                                 Description = Loc.TileDesc(d.Id, known.Description)
                             });

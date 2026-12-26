@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -255,6 +256,265 @@ public static class IconService
 
         return new ImportedCustomIcon(darkPath, lightPath, wasCropped);
     }
+
+    private static readonly HashSet<string> ExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".lnk", ".scr", ".cpl", ".com", ".msi"
+    };
+
+    public static bool IsExecutableTarget(string? rawTarget)
+    {
+        string path = CleanTargetPath(rawTarget);
+        if (string.IsNullOrEmpty(path)) return false;
+        string ext = Path.GetExtension(path);
+        if (string.IsNullOrEmpty(ext))
+        {
+
+            return ResolveExecutablePath(path + ".exe") != null;
+        }
+        return ExecutableExtensions.Contains(ext);
+    }
+
+    private static string CleanTargetPath(string? rawTarget)
+    {
+        if (string.IsNullOrWhiteSpace(rawTarget)) return "";
+        string s = rawTarget.Trim();
+        if (s.StartsWith('"'))
+        {
+            int endQuote = s.IndexOf('"', 1);
+            if (endQuote > 1) s = s.Substring(1, endQuote - 1);
+            else s = s.Trim('"');
+        }
+        return Environment.ExpandEnvironmentVariables(s.Trim());
+    }
+
+    private static string? ResolveExecutablePath(string cleaned)
+    {
+        if (string.IsNullOrWhiteSpace(cleaned)) return null;
+        if (File.Exists(cleaned)) return cleaned;
+        if (Path.IsPathRooted(cleaned)) return null;
+
+        var sb = new char[1024];
+        uint len = SearchPathW(null, cleaned, ".exe", (uint)sb.Length, sb, IntPtr.Zero);
+        if (len > 0 && len < sb.Length)
+        {
+            string found = new string(sb, 0, (int)len);
+            if (File.Exists(found)) return found;
+        }
+        return null;
+    }
+
+    public static async Task<ImportedCustomIcon?> TryImportExecutableIconAsync(string? rawTarget)
+    {
+        string cleaned = CleanTargetPath(rawTarget);
+        string? resolved = ResolveExecutablePath(cleaned);
+        if (resolved == null) return null;
+
+        IntPtr hIcon = IntPtr.Zero;
+        try
+        {
+            string ext = Path.GetExtension(resolved);
+            if (string.Equals(ext, ".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                var shfi = new SHFILEINFOW();
+                IntPtr res = SHGetFileInfoW(resolved, 0, ref shfi, (uint)Marshal.SizeOf<SHFILEINFOW>(),
+                    SHGFI_ICON | SHGFI_LARGEICON);
+                if (res != IntPtr.Zero) hIcon = shfi.hIcon;
+            }
+            else
+            {
+
+                uint iconCount = ExtractIconExW(resolved, -1, IntPtr.Zero, IntPtr.Zero, 0);
+                if (iconCount == 0) return null;
+
+                IntPtr[] icons = new IntPtr[1];
+                uint[] ids = new uint[1];
+                uint extracted = PrivateExtractIconsW(resolved, 0, 64, 64, icons, ids, 1, 0);
+                if (extracted > 0 && icons[0] != IntPtr.Zero)
+                {
+                    hIcon = icons[0];
+                }
+                else
+                {
+                    IntPtr[] large = new IntPtr[1];
+                    if (ExtractIconExW(resolved, 0, large, null, 1) > 0 && large[0] != IntPtr.Zero)
+                        hIcon = large[0];
+                }
+            }
+
+            if (hIcon == IntPtr.Zero) return null;
+
+            byte[]? bgra = RenderHIconToBgra64(hIcon);
+            if (bgra == null) return null;
+
+            Directory.CreateDirectory(IconsDir);
+            string id = Guid.NewGuid().ToString("N")[..12];
+            string pngPath = Path.Combine(IconsDir, $"icon_exe_{id}.png");
+            await SaveBgraPngAsync(pngPath, bgra, 64, 64);
+            return new ImportedCustomIcon(pngPath, pngPath, false);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (hIcon != IntPtr.Zero) DestroyIcon(hIcon);
+        }
+    }
+
+    private static byte[]? RenderHIconToBgra64(IntPtr hIcon)
+    {
+        const int size = 64;
+        IntPtr screenDc = GetDC(IntPtr.Zero);
+        IntPtr memDc = CreateCompatibleDC(screenDc);
+        IntPtr hBmp = IntPtr.Zero;
+        IntPtr oldBmp = IntPtr.Zero;
+        try
+        {
+            var bmi = new BITMAPINFO
+            {
+                bmiHeader = new BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = size,
+                    biHeight = -size,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0
+                }
+            };
+            hBmp = CreateDIBSection(memDc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (hBmp == IntPtr.Zero || bits == IntPtr.Zero) return null;
+
+            oldBmp = SelectObject(memDc, hBmp);
+            int byteCount = size * size * 4;
+            byte[] zeros = new byte[byteCount];
+            Marshal.Copy(zeros, 0, bits, byteCount);
+
+            if (!DrawIconEx(memDc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, DI_NORMAL))
+                return null;
+
+            byte[] pixels = new byte[byteCount];
+            Marshal.Copy(bits, pixels, 0, byteCount);
+
+            bool anyAlpha = false;
+            bool anyColor = false;
+            for (int i = 0; i < byteCount; i += 4)
+            {
+                if (pixels[i + 3] != 0) anyAlpha = true;
+                if (pixels[i] != 0 || pixels[i + 1] != 0 || pixels[i + 2] != 0) anyColor = true;
+            }
+            if (!anyAlpha && !anyColor) return null;
+
+            if (!anyAlpha)
+            {
+
+                Marshal.Copy(zeros, 0, bits, byteCount);
+
+                byte[] white = new byte[byteCount];
+                Array.Fill(white, (byte)255);
+                Marshal.Copy(white, 0, bits, byteCount);
+                DrawIconEx(memDc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, DI_MASK);
+                byte[] mask = new byte[byteCount];
+                Marshal.Copy(bits, mask, 0, byteCount);
+                for (int i = 0; i < byteCount; i += 4)
+                {
+                    pixels[i + 3] = (byte)(255 - mask[i]);
+                }
+            }
+            return pixels;
+        }
+        finally
+        {
+            if (oldBmp != IntPtr.Zero) SelectObject(memDc, oldBmp);
+            if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    private const uint SHGFI_ICON = 0x000000100;
+    private const uint SHGFI_LARGEICON = 0x000000000;
+    private const uint DI_MASK = 0x0001;
+    private const uint DI_NORMAL = 0x0003;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SHFILEINFOW
+    {
+        public IntPtr hIcon;
+        public int iIcon;
+        public uint dwAttributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szDisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
+        public string szTypeName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint SearchPathW(string? lpPath, string lpFileName, string? lpExtension, uint nBufferLength, [Out] char[] lpBuffer, IntPtr lpFilePart);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconExW(string lpszFile, int nIconIndex, [Out] IntPtr[]? phiconLarge, [Out] IntPtr[]? phiconSmall, uint nIcons);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconExW(string lpszFile, int nIconIndex, IntPtr phiconLarge, IntPtr phiconSmall, uint nIcons);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PrivateExtractIconsW(string szFileName, int nIconIndex, int cxIcon, int cyIcon, [Out] IntPtr[] phicon, [Out] uint[] piconid, uint nIcons, uint flags);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfoW(string pszPath, uint dwFileAttributes, ref SHFILEINFOW psfi, uint cbFileInfo, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll")]
+    private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr ho);
 
     private static async Task SaveBgraPngAsync(string path, byte[] bgraStraight, uint width, uint height)
     {

@@ -18,14 +18,22 @@ public sealed class PreviewTileItem
     public Visibility GlyphVisibility => CustomImageSource == null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ImageVisibility => CustomImageSource != null ? Visibility.Visible : Visibility.Collapsed;
     public bool IsCustom { get; init; }
+    public bool IsFolder { get; init; }
+    public bool IsSplitFolder { get; init; }
+    public Visibility ChevronVisibility => (IsFolder && !IsSplitFolder) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SingleContentVisibility => IsSplitFolder ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility SplitContentVisibility => IsSplitFolder ? Visibility.Visible : Visibility.Collapsed;
     public Brush TileBackground { get; init; } = null!;
     public Brush TileBorderBrush { get; init; } = null!;
     public Brush IconForeground { get; init; } = null!;
+    public override string ToString() => Title;
 }
 
 public sealed partial class OverviewPage : Page
 {
     private readonly ObservableCollection<PreviewTileItem> _previewItems = new();
+    private readonly ObservableCollection<PreviewTileItem> _folderPreviewItems = new();
+    private string? _openFolderId;
     private bool _initializing;
     private bool _isCompactLayout;
     private bool _savingOrder;
@@ -34,6 +42,7 @@ public sealed partial class OverviewPage : Page
     {
         InitializeComponent();
         PreviewGridView.ItemsSource = _previewItems;
+        FolderPreviewListView.ItemsSource = _folderPreviewItems;
         Loaded += OverviewPage_Loaded;
         Unloaded += OverviewPage_Unloaded;
         ActualThemeChanged += (_, _) => BuildPreview();
@@ -76,6 +85,8 @@ public sealed partial class OverviewPage : Page
         DetachHookBtn.Content = Loc.T("ov_detach_hook");
         OvPreviewTitleText.Text = Loc.T("ov_preview_title");
         OvPreviewDescText.Text = Loc.T("ov_preview_desc");
+        OvPreviewLegendText.Text = Loc.T("ov_preview_legend");
+        FolderPreviewEmptyText.Text = Loc.T("ov_folder_empty");
         OvUpdateTitleText.Text = Loc.T("upd_title");
         OvDownloadUpdateText.Text = Loc.T("upd_download_btn");
         OpenReleaseBtn.Content = Loc.T("upd_release_btn");
@@ -225,12 +236,23 @@ public sealed partial class OverviewPage : Page
         var neutralBg = (Brush)Application.Current.Resources["ControlFillColorDefaultBrush"];
         var neutralBorder = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"];
         var neutralFg = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+        var systemBg = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        var systemBorder = (Brush)Application.Current.Resources["AccentControlElevationBorderBrush"];
+        var systemFg = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"];
 
         _previewItems.Clear();
 
+        var folderIds = new HashSet<string>(
+            cfg.CustomActions
+               .Where(a => string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase))
+               .Select(a => a.Id),
+            StringComparer.OrdinalIgnoreCase);
+
         var nativeById = allTiles.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
         var customById = cfg.CustomActions
-            .Where(a => a.Enabled && a.Placement != "footer")
+            .Where(a => a.Enabled && a.Placement != "footer" &&
+                        (string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase) ||
+                         string.IsNullOrEmpty(a.FolderId) || !folderIds.Contains(a.FolderId)))
             .ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
 
         var addedNative = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -247,9 +269,10 @@ public sealed partial class OverviewPage : Page
                 Title = tile.Title,
                 Glyph = tile.Glyph,
                 IsCustom = false,
-                TileBackground = neutralBg,
-                TileBorderBrush = neutralBorder,
-                IconForeground = neutralFg
+                IsFolder = false,
+                TileBackground = systemBg,
+                TileBorderBrush = systemBorder,
+                IconForeground = systemFg
             });
         }
 
@@ -259,13 +282,17 @@ public sealed partial class OverviewPage : Page
             if (!addedCustom.Add(id)) return;
             if (!customById.TryGetValue(id, out var act)) return;
             string? imgPath = IconService.ResolveThemeIconPath(act.IconDarkPath, act.IconLightPath, ActualTheme);
+            bool isFolder = string.Equals(act.ActionType, "folder", StringComparison.OrdinalIgnoreCase);
+            bool isSplitFolder = isFolder && !string.IsNullOrEmpty(act.FolderActionType);
             _previewItems.Add(new PreviewTileItem
             {
                 Id = act.Id,
-                Title = act.Title,
+                Title = Loc.ResolveActionDisplayTitle(act),
                 Glyph = act.Glyph,
                 CustomImageSource = imgPath != null ? new BitmapImage(new Uri(imgPath)) : null,
                 IsCustom = true,
+                IsFolder = isFolder,
+                IsSplitFolder = isSplitFolder,
                 TileBackground = neutralBg,
                 TileBorderBrush = neutralBorder,
                 IconForeground = neutralFg
@@ -284,16 +311,16 @@ public sealed partial class OverviewPage : Page
         }
 
         foreach (var tile in allTiles) AddNative(tile.Id);
-        foreach (var act in cfg.CustomActions.Where(a => a.Enabled && a.Placement != "footer")) AddCustom(act.Id);
+        foreach (var act in customById.Values) AddCustom(act.Id);
 
         PreviewFooterPanel.Children.Clear();
         if (cfg.Enabled)
         {
-            foreach (var act in cfg.CustomActions.Where(a => a.Enabled && a.Placement == "footer"))
+            foreach (var act in cfg.CustomActions.Where(a => a.Enabled && a.ActionType != "folder" && string.IsNullOrEmpty(a.FolderId) && a.Placement == "footer"))
             {
                 var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
                 sp.Children.Add(IconService.CreateIconElement(act.Glyph, act.IconDarkPath, act.IconLightPath, ActualTheme, 13));
-                sp.Children.Add(new TextBlock { Text = act.Title, FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
+                sp.Children.Add(new TextBlock { Text = Loc.ResolveActionDisplayTitle(act), FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
                 PreviewFooterPanel.Children.Add(new Button
                 {
                     Height = 30,
@@ -302,6 +329,109 @@ public sealed partial class OverviewPage : Page
                     IsHitTestVisible = false
                 });
             }
+        }
+
+        BuildFolderPreview();
+    }
+
+    private void BuildFolderPreview()
+    {
+        if (string.IsNullOrEmpty(_openFolderId))
+        {
+            MainPreviewPanel.Visibility = Visibility.Visible;
+            FolderPreviewPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var cfg = App.Config.Current;
+        var folder = cfg.CustomActions.FirstOrDefault(a =>
+            string.Equals(a.Id, _openFolderId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase));
+
+        if (folder == null || !cfg.Enabled)
+        {
+            _openFolderId = null;
+            MainPreviewPanel.Visibility = Visibility.Visible;
+            FolderPreviewPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        MainPreviewPanel.Visibility = Visibility.Collapsed;
+        FolderPreviewPanel.Visibility = Visibility.Visible;
+        FolderPreviewTitleText.Text = folder.Title;
+
+        _folderPreviewItems.Clear();
+        var children = cfg.CustomActions
+            .Where(a => a.Enabled &&
+                        !string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(a.FolderId, folder.Id, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        foreach (var act in children)
+        {
+            string? imgPath = IconService.ResolveThemeIconPath(act.IconDarkPath, act.IconLightPath, ActualTheme);
+            _folderPreviewItems.Add(new PreviewTileItem
+            {
+                Id = act.Id,
+                Title = Loc.ResolveActionDisplayTitle(act),
+                Glyph = act.Glyph,
+                CustomImageSource = imgPath != null ? new BitmapImage(new Uri(imgPath)) : null,
+                IsCustom = true,
+                IsFolder = false
+            });
+        }
+
+        FolderPreviewEmptyText.Visibility = _folderPreviewItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PreviewGridView_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is PreviewTileItem item && item.IsFolder)
+        {
+            _openFolderId = item.Id;
+            BuildFolderPreview();
+        }
+    }
+
+    private void FolderPreviewBack_Click(object sender, RoutedEventArgs e)
+    {
+        _openFolderId = null;
+        BuildFolderPreview();
+    }
+
+    private void FolderPreviewListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        if (string.IsNullOrEmpty(_openFolderId)) return;
+        try
+        {
+            _savingOrder = true;
+            var all = App.Config.Current.CustomActions;
+            var newOrderIds = _folderPreviewItems.Select(x => x.Id).ToList();
+            var idSet = new HashSet<string>(newOrderIds, StringComparer.OrdinalIgnoreCase);
+            var byId = all.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+
+            var reordered = new List<Models.CustomActionItem>(all.Count);
+            int nextSlot = 0;
+            foreach (var item in all)
+            {
+                if (idSet.Contains(item.Id))
+                {
+                    if (nextSlot < newOrderIds.Count && byId.TryGetValue(newOrderIds[nextSlot++], out var replacement))
+                    {
+                        reordered.Add(replacement);
+                    }
+                }
+                else
+                {
+                    reordered.Add(item);
+                }
+            }
+            App.Config.Current.CustomActions = reordered;
+            App.Config.Save();
+        }
+        finally
+        {
+            _savingOrder = false;
         }
     }
 

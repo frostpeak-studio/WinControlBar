@@ -7,6 +7,32 @@ public sealed class HookInjectorService : IDisposable
 {
     private static readonly Guid ClsidWinControlBarHook = new("C4B1A920-6E54-4B3D-9A1F-802411260001");
 
+    private const uint WM_NULL = 0x0000;
+    private const uint SMTO_BLOCK = 0x0001;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, [Out] char[] lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsHungAppWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(
+        IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
+        uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
     [DllImport("Windows.UI.Xaml.dll", CharSet = CharSet.Unicode)]
     private static extern int InitializeXamlDiagnosticsEx(
         string endPointName,
@@ -27,6 +53,8 @@ public sealed class HookInjectorService : IDisposable
     private readonly List<DateTime> _explorerRestarts = new();
     private bool _suppressCrashCheck;
     private bool _detached;
+    private int _consecutiveHangCount;
+    private DateTime _lastHangResetUtc = DateTime.MinValue;
 
     public bool IsConnected => _attachedPid > 0;
     public int AttachedPid => _attachedPid;
@@ -147,12 +175,36 @@ public sealed class HookInjectorService : IDisposable
 
                 if (_attachedPid > 0)
                 {
+                    bool alive = false;
                     try
                     {
-                        var p = Process.GetProcessById(_attachedPid);
-                        if (!p.HasExited) continue;
+                        using var p = Process.GetProcessById(_attachedPid);
+                        alive = !p.HasExited;
                     }
                     catch { }
+
+                    if (alive)
+                    {
+                        if (_configService.Current.Enabled && !_suppressCrashCheck &&
+                            (DateTime.UtcNow - _lastHangResetUtc).TotalSeconds >= 15.0 &&
+                            IsProcessWindowHung(_attachedPid))
+                        {
+                            _consecutiveHangCount++;
+                            if (_consecutiveHangCount >= 2)
+                            {
+                                _consecutiveHangCount = 0;
+                                _lastHangResetUtc = DateTime.UtcNow;
+                                await ResetAndReconnectAsync();
+                            }
+                        }
+                        else
+                        {
+                            _consecutiveHangCount = 0;
+                        }
+                        continue;
+                    }
+
+                    _consecutiveHangCount = 0;
                     _attachedPid = 0;
                     _attachedProcessName = "";
                     UpdateStatus(Loc.T("status_restarting"));
@@ -171,7 +223,7 @@ public sealed class HookInjectorService : IDisposable
             return false;
         }
 
-        Process? target = FindTargetProcess("ShellHost");
+        using Process? target = FindTargetProcess("ShellHost");
         if (target == null)
         {
             UpdateStatus(Loc.T("status_no_target"));
@@ -260,12 +312,61 @@ public sealed class HookInjectorService : IDisposable
         catch { }
     }
 
+    private static bool IsProcessWindowHung(int pid)
+    {
+        IntPtr coreHwnd = IntPtr.Zero;
+        IntPtr fallbackHwnd = IntPtr.Zero;
+        var clsBuf = new char[128];
+        try
+        {
+            EnumWindows((hWnd, _) =>
+            {
+                GetWindowThreadProcessId(hWnd, out uint winPid);
+                if (winPid == (uint)pid)
+                {
+                    int len = GetClassNameW(hWnd, clsBuf, clsBuf.Length);
+                    string cls = len > 0 ? new string(clsBuf, 0, len) : "";
+                    if (cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase) || IsWindowVisible(hWnd))
+                    {
+                        coreHwnd = hWnd;
+                        return false;
+                    }
+                    if (fallbackHwnd == IntPtr.Zero) fallbackHwnd = hWnd;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            IntPtr targetHwnd = coreHwnd != IntPtr.Zero ? coreHwnd : fallbackHwnd;
+            if (targetHwnd == IntPtr.Zero) return false;
+            if (IsHungAppWindow(targetHwnd)) return true;
+
+            IntPtr res = SendMessageTimeoutW(
+                targetHwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, out _);
+            return res == IntPtr.Zero;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static int GetExplorerPid()
     {
         try
         {
             var procs = Process.GetProcessesByName("explorer");
-            return procs.FirstOrDefault(p => !p.HasExited)?.Id ?? 0;
+            int pid = 0;
+            foreach (var p in procs)
+            {
+                try
+                {
+                    if (pid == 0 && !p.HasExited) pid = p.Id;
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            return pid;
         }
         catch { return 0; }
     }
@@ -275,7 +376,17 @@ public sealed class HookInjectorService : IDisposable
         try
         {
             var procs = Process.GetProcessesByName(name);
-            return procs.FirstOrDefault(p => !p.HasExited);
+            Process? chosen = null;
+            foreach (var p in procs)
+            {
+                try
+                {
+                    if (chosen == null && !p.HasExited) { chosen = p; continue; }
+                }
+                catch { }
+                p.Dispose();
+            }
+            return chosen;
         }
         catch { return null; }
     }

@@ -20,6 +20,8 @@ public sealed partial class MainWindow : Window
     private readonly AppWindow _appWindow;
     private readonly TrayIconService _tray;
     private readonly TrayMenuWindow _trayMenu;
+    private readonly CancellationTokenSource _openFolderCts = new();
+    private EventWaitHandle? _openFolderEvent;
     private bool _reallyExiting;
 
     public MainWindow(bool startHidden)
@@ -86,6 +88,7 @@ public sealed partial class MainWindow : Window
         Loc.LanguageChanged += OnLanguageChanged;
         NavView.Loaded += (_, _) => ApplyLanguage();
         ApplyLanguage();
+        StartOpenFolderListener();
 
         if (startHidden)
         {
@@ -114,6 +117,28 @@ public sealed partial class MainWindow : Window
         {
             settingsItem.Content = Loc.T("nav_settings");
         }
+        UpdateDynamicNavPaneWidth();
+    }
+
+    private void UpdateDynamicNavPaneWidth()
+    {
+        var labels = new[]
+        {
+            Loc.T("nav_overview"),
+            Loc.T("nav_tiles"),
+            Loc.T("nav_actions"),
+            Loc.T("nav_settings")
+        };
+        double maxTextWidth = 0;
+        var probe = new TextBlock { FontSize = 14 };
+        var inf = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+        foreach (var text in labels)
+        {
+            probe.Text = text;
+            probe.Measure(inf);
+            if (probe.DesiredSize.Width > maxTextWidth) maxTextWidth = probe.DesiredSize.Width;
+        }
+        NavView.OpenPaneLength = Math.Ceiling(maxTextWidth) + 76;
     }
 
     private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -146,8 +171,62 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
+    private void StartOpenFolderListener()
+    {
+        try
+        {
+            _openFolderEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\WinControlBar_OpenFolder");
+            var token = _openFolderCts.Token;
+            var ev = _openFolderEvent;
+            _ = Task.Run(() =>
+            {
+                var handles = new WaitHandle[] { ev, token.WaitHandle };
+                while (!token.IsCancellationRequested)
+                {
+                    int idx = WaitHandle.WaitAny(handles);
+                    if (idx != 0) break;
+                    string folderId = "";
+                    try
+                    {
+                        string path = Path.Combine(ConfigService.DataDir, "open_folder.txt");
+                        if (File.Exists(path))
+                        {
+                            folderId = File.ReadAllText(path).Trim();
+                            File.Delete(path);
+                        }
+                    }
+                    catch { }
+                    DispatcherQueue.TryEnqueue(() => OpenFolderSettings(folderId));
+                }
+            });
+        }
+        catch { }
+    }
+
+    public void OpenFolderSettings(string folderId)
+    {
+        ShowAndBringToFront();
+        CustomActionsPage.PendingExpandFolderId = folderId;
+        if (ContentFrame.Content is CustomActionsPage cap)
+        {
+            NavView.SelectedItem = NavActions;
+            cap.FocusFolder(folderId);
+        }
+        else
+        {
+            NavView.SelectedItem = NavActions;
+            if (ContentFrame.Content is not CustomActionsPage)
+            {
+                ContentFrame.Navigate(typeof(CustomActionsPage));
+            }
+        }
+    }
+
     private void CleanupBeforeExit()
     {
+        _openFolderCts.Cancel();
+        _openFolderEvent?.Dispose();
+        _openFolderEvent = null;
         Loc.LanguageChanged -= OnLanguageChanged;
         App.Injector.NotificationRequested -= OnNotificationRequested;
         App.Updater.NotificationRequested -= OnUpdateNotificationRequested;

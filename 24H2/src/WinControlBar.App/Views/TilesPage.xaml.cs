@@ -18,6 +18,7 @@ public sealed partial class TilesPage : Page
         InitializeComponent();
         Loaded += TilesPage_Loaded;
         Unloaded += TilesPage_Unloaded;
+        ActualThemeChanged += (_, _) => RenderTileList();
     }
 
     private void TilesPage_Loaded(object sender, RoutedEventArgs e)

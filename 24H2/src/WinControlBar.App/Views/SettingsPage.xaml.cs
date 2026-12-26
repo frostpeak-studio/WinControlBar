@@ -20,7 +20,7 @@ public sealed partial class SettingsPage : Page
     {
         Loc.LanguageChanged += OnLanguageChanged;
         _initializing = true;
-        LangCombo.SelectedIndex = Loc.IsZh ? 1 : 0;
+        SelectCurrentLanguageInCombo();
         AutoStartToggle.IsOn = StartupService.IsAutoStartEnabled();
         TrayToggle.IsOn = App.Config.Current.MinimizeToTray;
         ShowTrayToggle.IsOn = App.Config.Current.ShowTrayIcon;
@@ -61,13 +61,28 @@ public sealed partial class SettingsPage : Page
         CopyrightTitleText.Text = Loc.T("st_copyright_title");
     }
 
+    private void SelectCurrentLanguageInCombo()
+    {
+        for (int i = 0; i < LangCombo.Items.Count; i++)
+        {
+            if (LangCombo.Items[i] is ComboBoxItem cbi &&
+                cbi.Tag is string tag &&
+                string.Equals(tag, Loc.CurrentLanguage, StringComparison.OrdinalIgnoreCase))
+            {
+                LangCombo.SelectedIndex = i;
+                return;
+            }
+        }
+        LangCombo.SelectedIndex = 0;
+    }
+
     private void LangCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializing) return;
         if (LangCombo.SelectedItem is ComboBoxItem cbi && cbi.Tag is string tag)
         {
             App.Config.Current.Language = tag;
-            App.Config.Save(notifyHook: false);
+            App.Config.Save(notifyHook: true);
             Loc.SetLanguage(tag);
         }
     }
@@ -108,10 +123,10 @@ public sealed partial class SettingsPage : Page
 
     private void ResetDefaults_Click(object sender, RoutedEventArgs e)
     {
+        Loc.SetLanguage("");
         App.Config.ResetDefaults();
-        Loc.SetLanguage(App.Config.Current.Language);
         _initializing = true;
-        LangCombo.SelectedIndex = Loc.IsZh ? 1 : 0;
+        SelectCurrentLanguageInCombo();
         TrayToggle.IsOn = App.Config.Current.MinimizeToTray;
         ShowTrayToggle.IsOn = App.Config.Current.ShowTrayIcon;
         RememberPosToggle.IsOn = App.Config.Current.RememberScrollPosition;

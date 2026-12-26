@@ -103,23 +103,45 @@ public:
                     case 'r':  raw.push_back('\r'); break;
                     case 't':  raw.push_back('\t'); break;
                     case 'u': {
-                        if (i + 4 <= s.size()) {
-                            unsigned int cp = 0;
+                        auto readHex4 = [&](unsigned int& val) -> bool {
+                            if (i + 4 > s.size()) return false;
+                            unsigned int v = 0;
                             for (int k = 0; k < 4; ++k) {
                                 char h = s[i++];
-                                cp <<= 4;
-                                if (h >= '0' && h <= '9') cp |= (h - '0');
-                                else if (h >= 'a' && h <= 'f') cp |= (h - 'a' + 10);
-                                else if (h >= 'A' && h <= 'F') cp |= (h - 'A' + 10);
+                                v <<= 4;
+                                if (h >= '0' && h <= '9') v |= (h - '0');
+                                else if (h >= 'a' && h <= 'f') v |= (h - 'a' + 10);
+                                else if (h >= 'A' && h <= 'F') v |= (h - 'A' + 10);
+                                else return false;
                             }
+                            val = v;
+                            return true;
+                        };
+                        unsigned int cp = 0;
+                        if (readHex4(cp)) {
 
+                            if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                                size_t saved = i;
+                                i += 2;
+                                unsigned int lo = 0;
+                                if (readHex4(lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                                    cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                                } else {
+                                    i = saved;
+                                }
+                            }
                             if (cp < 0x80) {
                                 raw.push_back((char)cp);
                             } else if (cp < 0x800) {
                                 raw.push_back((char)(0xC0 | (cp >> 6)));
                                 raw.push_back((char)(0x80 | (cp & 0x3F)));
-                            } else {
+                            } else if (cp < 0x10000) {
                                 raw.push_back((char)(0xE0 | (cp >> 12)));
+                                raw.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                                raw.push_back((char)(0x80 | (cp & 0x3F)));
+                            } else {
+                                raw.push_back((char)(0xF0 | (cp >> 18)));
+                                raw.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
                                 raw.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
                                 raw.push_back((char)(0x80 | (cp & 0x3F)));
                             }
@@ -205,6 +227,13 @@ public:
             else if (key == L"actionType") ReadString(a.actionType);
             else if (key == L"target") ReadString(a.target);
             else if (key == L"placement") ReadString(a.placement);
+            else if (key == L"folderId") ReadString(a.folderId);
+            else if (key == L"folderActionType") ReadString(a.folderActionType);
+            else if (key == L"folderActionTitle") ReadString(a.folderActionTitle);
+            else if (key == L"webhookMethod") ReadString(a.webhookMethod);
+            else if (key == L"webhookHeaders") ReadString(a.webhookHeaders);
+            else if (key == L"webhookBody") ReadString(a.webhookBody);
+            else if (key == L"monitorSpeed") ReadString(a.monitorSpeed);
             else if (key == L"closeBeforeExecute") ReadBool(a.closeBeforeExecute);
             else if (key == L"runAsAdmin") ReadBool(a.runAsAdmin);
             else if (key == L"enabled") ReadBool(a.enabled);
@@ -223,6 +252,8 @@ public:
             if (!Consume(':')) return;
             if (key == L"enabled") {
                 ReadBool(cfg.enabled);
+            } else if (key == L"language") {
+                ReadString(cfg.language);
             } else if (key == L"hidePager") {
                 ReadBool(cfg.hidePager);
             } else if (key == L"rememberScrollPosition") {

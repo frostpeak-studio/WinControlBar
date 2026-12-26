@@ -17,12 +17,20 @@
                         <TextBlock x:Name="CaDescText" Text="添加或管理截屏、锁屏、熄屏、任意程序快捷入口；调整顺序请回到「总览与预览」主页拖动。"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button Grid.Column="1" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Center" Click="AddAction_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE710;" FontSize="13" />
-                            <TextBlock x:Name="CaAddText" Text="添加按钮" />
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="AddFolderBtn" Click="AddFolder_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE8F4;" FontSize="13" />
+                                <TextBlock x:Name="CaAddFolderText" Text="添加文件夹" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="AddActionBtn" Style="{StaticResource AccentButtonStyle}" Click="AddAction_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE710;" FontSize="13" />
+                                <TextBlock x:Name="CaAddText" Text="添加按钮" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <InfoBar x:Name="CropNoticeBar"
@@ -30,7 +38,10 @@
                          Severity="Informational"
                          IsClosable="True" />
 
-                <StackPanel x:Name="ActionsListPanel" Spacing="8" HorizontalAlignment="Stretch" />
+                <StackPanel Spacing="8" HorizontalAlignment="Stretch">
+                    <StackPanel x:Name="FoldersListPanel" Spacing="8" HorizontalAlignment="Stretch" />
+                    <StackPanel x:Name="ActionsListPanel" Spacing="8" HorizontalAlignment="Stretch" />
+                </StackPanel>
             </StackPanel>
         </Grid>
     </ScrollViewer>

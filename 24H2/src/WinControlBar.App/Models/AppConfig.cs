@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using WinControlBar.App.Services;
 
 namespace WinControlBar.App.Models;
 
@@ -27,6 +28,27 @@ public sealed class CustomActionItem
 
     [JsonPropertyName("placement")]
     public string Placement { get; set; } = "tile";
+
+    [JsonPropertyName("folderId")]
+    public string FolderId { get; set; } = "";
+
+    [JsonPropertyName("folderActionType")]
+    public string FolderActionType { get; set; } = "";
+
+    [JsonPropertyName("folderActionTitle")]
+    public string FolderActionTitle { get; set; } = "";
+
+    [JsonPropertyName("webhookMethod")]
+    public string WebhookMethod { get; set; } = "POST";
+
+    [JsonPropertyName("webhookHeaders")]
+    public string WebhookHeaders { get; set; } = "";
+
+    [JsonPropertyName("webhookBody")]
+    public string WebhookBody { get; set; } = "";
+
+    [JsonPropertyName("monitorSpeed")]
+    public string MonitorSpeed { get; set; } = "medium";
 
     [JsonPropertyName("closeBeforeExecute")]
     public bool CloseBeforeExecute { get; set; } = false;
@@ -89,9 +111,11 @@ public sealed class AppConfig
         new CustomActionItem
         {
             Id = "screenshot",
-            Title = "截屏",
-            Glyph = "\uE722",
-            ActionType = "builtin",
+            Title = Loc.T("ca_bi_screenshot"),
+            Glyph = "\uE350",
+            ActionType = "folder",
+            FolderActionType = "builtin",
+            FolderActionTitle = Loc.T("def_snip_rect"),
             Target = "screenshot",
             Placement = "tile",
             CloseBeforeExecute = true,
@@ -99,19 +123,67 @@ public sealed class AppConfig
         },
         new CustomActionItem
         {
-            Id = "lock",
-            Title = "锁屏",
-            Glyph = "\uE72E",
-            ActionType = "builtin",
-            Target = "lock",
+            Id = "snip_full",
+            Title = Loc.T("def_snip_full"),
+            Glyph = "\uE9A6",
+            ActionType = "uri",
+            Target = "ms-screenclip:?clippingMode=Fullscreen",
             Placement = "tile",
-            CloseBeforeExecute = false,
+            FolderId = "screenshot",
+            CloseBeforeExecute = true,
+            Enabled = true
+        },
+        new CustomActionItem
+        {
+            Id = "snip_win",
+            Title = Loc.T("def_snip_win"),
+            Glyph = "\uF7ED",
+            ActionType = "uri",
+            Target = "ms-screenclip:?clippingMode=Window",
+            Placement = "tile",
+            FolderId = "screenshot",
+            CloseBeforeExecute = true,
+            Enabled = true
+        },
+        new CustomActionItem
+        {
+            Id = "snip_free",
+            Title = Loc.T("def_snip_free"),
+            Glyph = "\uE70F",
+            ActionType = "uri",
+            Target = "ms-screenclip:?clippingMode=Freeform",
+            Placement = "tile",
+            FolderId = "screenshot",
+            CloseBeforeExecute = true,
+            Enabled = true
+        },
+        new CustomActionItem
+        {
+            Id = "snip_rec",
+            Title = Loc.T("ca_bi_screen_record"),
+            Glyph = "\uEE51",
+            ActionType = "builtin",
+            Target = "screen_record",
+            Placement = "tile",
+            FolderId = "screenshot",
+            CloseBeforeExecute = true,
+            Enabled = true
+        },
+        new CustomActionItem
+        {
+            Id = "calc",
+            Title = Loc.T("def_calc"),
+            Glyph = "\uE8EF",
+            ActionType = "exe",
+            Target = "calc.exe",
+            Placement = "tile",
+            CloseBeforeExecute = true,
             Enabled = true
         },
         new CustomActionItem
         {
             Id = "screenoff",
-            Title = "熄屏",
+            Title = Loc.T("def_screenoff"),
             Glyph = "\uE7F4",
             ActionType = "builtin",
             Target = "screenoff",
@@ -121,12 +193,13 @@ public sealed class AppConfig
         },
         new CustomActionItem
         {
-            Id = "taskmgr",
-            Title = "任务管理器",
-            Glyph = "\uE9D9",
+            Id = "cpu_mon",
+            Title = Loc.T("ca_bi_monitor_cpu"),
+            Glyph = "\uE950",
             ActionType = "builtin",
-            Target = "taskmgr",
+            Target = "monitor_cpu",
             Placement = "footer",
+            CloseBeforeExecute = true,
             Enabled = true
         }
     };

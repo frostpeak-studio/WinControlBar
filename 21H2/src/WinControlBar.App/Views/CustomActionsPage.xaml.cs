@@ -1,5 +1,9 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using WinControlBar.App.Models;
@@ -12,6 +16,696 @@ namespace WinControlBar.App.Views;
 public sealed partial class CustomActionsPage : Page
 {
     private const int MaxFooterButtons = 3;
+    public static string? PendingExpandFolderId { get; set; }
+    private readonly HashSet<string> _expandedFolderIds = new(StringComparer.OrdinalIgnoreCase);
+
+    public void FocusFolder(string folderId)
+    {
+        if (string.IsNullOrWhiteSpace(folderId)) return;
+        PendingExpandFolderId = folderId;
+        _expandedFolderIds.Add(folderId);
+        Populate();
+    }
+
+    private sealed record BuiltinActionDef(string Key, string LocKey, string DefaultGlyph, bool IsStateful = false, bool IsMonitor = false);
+
+    private static readonly BuiltinActionDef[] BuiltinActions =
+    {
+
+        new("mute_mic",          "ca_bi_mute_mic",          "\uE720", IsStateful: true),
+        new("keep_awake",        "ca_bi_keep_awake",        "\uEA80", IsStateful: true),
+        new("system_proxy",      "ca_bi_system_proxy",      "\uE774", IsStateful: true),
+
+        new("monitor_cpu",       "ca_bi_monitor_cpu",       "\uE950", IsMonitor: true),
+        new("monitor_gpu",       "ca_bi_monitor_gpu",       "\uF211", IsMonitor: true),
+        new("monitor_ram",       "ca_bi_monitor_ram",       "\uE964", IsMonitor: true),
+
+        new("screenshot",        "ca_bi_screenshot",        "\uE350"),
+        new("screen_record",     "ca_bi_screen_record",     "\uEE51"),
+        new("clipboard_history", "ca_bi_clipboard_history", "\uE77F"),
+        new("empty_recycle_bin", "ca_bi_empty_recycle_bin", "\uE74D"),
+        new("restart_explorer",  "ca_bi_restart_explorer",  "\uE72C"),
+
+        new("taskmgr",           "ca_bi_taskmgr",           "\uE9D9"),
+        new("settings_display",  "ca_bi_settings_display",  "\uE7F8"),
+        new("settings_sound",    "ca_bi_settings_sound",    "\uE767"),
+
+        new("lock",              "ca_bi_lock",              "\uE72E"),
+        new("screenoff",         "ca_bi_screenoff",         "\uE7F4"),
+        new("sleep",             "ca_bi_sleep",             "\uE708"),
+        new("hibernate",         "ca_bi_hibernate",         "\uE7E8"),
+    };
+
+    private static BuiltinActionDef? FindBuiltinDef(string? key) =>
+        BuiltinActions.FirstOrDefault(b => string.Equals(b.Key, key, StringComparison.OrdinalIgnoreCase));
+
+    private static async Task<(string glyph, string darkPath, string lightPath)> ResolveRecommendedIconAsync(
+        string actionType, string target)
+    {
+        switch (actionType)
+        {
+            case "exe":
+                if (IconService.IsExecutableTarget(target))
+                {
+                    var extracted = await IconService.TryImportExecutableIconAsync(target);
+                    if (extracted != null)
+                        return ("\uE737", extracted.DarkPath, extracted.LightPath);
+                    return ("\uE737", "", "");
+                }
+                return string.IsNullOrWhiteSpace(target)
+                    ? ("\uE737", "", "")
+                    : ("\uE8A5", "", "");
+            case "command":
+                return ("\uE756", "", "");
+            case "uri":
+                return ("\uE713", "", "");
+            case "hotkey":
+                return ("\uE7B8", "", "");
+            case "webhook":
+                return ("\uF22C", "", "");
+            case "builtin":
+                var def = BuiltinActions.FirstOrDefault(b =>
+                    string.Equals(b.Key, target, StringComparison.OrdinalIgnoreCase));
+                return (def?.DefaultGlyph ?? "\uE735", "", "");
+            default:
+                return ("\uE8B7", "", "");
+        }
+    }
+
+    private static string FormatActionSummary(string actionType, string target, string webhookMethod = "POST")
+    {
+        if (string.Equals(actionType, "builtin", StringComparison.OrdinalIgnoreCase))
+        {
+            var def = FindBuiltinDef(target);
+            return def != null ? $"[builtin] {Loc.T(def.LocKey)}" : $"[builtin] {target}";
+        }
+        if (string.Equals(actionType, "webhook", StringComparison.OrdinalIgnoreCase))
+        {
+            string m = string.IsNullOrWhiteSpace(webhookMethod) ? "POST" : webhookMethod.ToUpperInvariant();
+            return $"[webhook · {m}] {target}";
+        }
+        if (string.Equals(actionType, "hotkey", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"[hotkey] {FormatHotkeyDisplay(target)}";
+        }
+        return $"[{actionType}] {target}";
+    }
+
+    private static string FormatActionSummary(CustomActionItem act) =>
+        FormatActionSummary(act.ActionType, act.Target, act.WebhookMethod);
+
+    private static string FormatHotkeyDisplay(string? combo)
+    {
+        if (string.IsNullOrWhiteSpace(combo)) return Loc.T("ca_dlg_hotkey_empty");
+        var parts = combo.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length == 0 ? Loc.T("ca_dlg_hotkey_empty") : string.Join(" + ", parts);
+    }
+
+    private static string VkToCanonicalToken(uint vk) => vk switch
+    {
+        0xA2 or 0xA3 or 0x11 => "Ctrl",
+        0xA0 or 0xA1 or 0x10 => "Shift",
+        0xA4 or 0xA5 or 0x12 => "Alt",
+        0x5B or 0x5C => "Win",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x20 => "Space",
+        0x08 => "Backspace",
+        0x2E => "Delete",
+        0x2D => "Insert",
+        0x24 => "Home",
+        0x23 => "End",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x26 => "Up",
+        0x28 => "Down",
+        0x25 => "Left",
+        0x27 => "Right",
+        0x2C => "PrtSc",
+        0x14 => "CapsLock",
+        0x13 => "Pause",
+        0x90 => "NumLock",
+        0x91 => "ScrollLock",
+        0xB3 => "MediaPlayPause",
+        0xB0 => "MediaNext",
+        0xB1 => "MediaPrev",
+        0xB2 => "MediaStop",
+        0xAF => "VolUp",
+        0xAE => "VolDown",
+        0xAD => "VolMute",
+        0xBD => "Minus",
+        0xBB => "Equal",
+        0xDB => "LBracket",
+        0xDD => "RBracket",
+        0xDC => "Backslash",
+        0xBA => "Semicolon",
+        0xDE => "Quote",
+        0xBC => "Comma",
+        0xBE => "Period",
+        0xBF => "Slash",
+        0xC0 => "Tilde",
+        >= 0x41 and <= 0x5A => ((char)vk).ToString(),
+        >= 0x30 and <= 0x39 => ((char)vk).ToString(),
+        >= 0x70 and <= 0x87 => $"F{vk - 0x70 + 1}",
+        >= 0x60 and <= 0x69 => $"Num{vk - 0x60}",
+        _ => $"VK_{vk:X2}"
+    };
+
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KBDLLHOOKSTRUCT
+    {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string? lpModuleName);
+
+    private Task<string> ShowHotkeyRecorderPopupAsync(string initialCombo)
+    {
+        var tcs = new TaskCompletionSource<string>();
+        var keys = new List<string>();
+        if (!string.IsNullOrWhiteSpace(initialCombo))
+        {
+            foreach (var p in initialCombo.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (keys.Count < 4) keys.Add(p);
+            }
+        }
+
+        var displayText = new TextBlock
+        {
+            FontSize = 22,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        void RefreshDisplay()
+        {
+            if (keys.Count == 0)
+            {
+                displayText.Text = Loc.T("ca_dlg_hotkey_press");
+                displayText.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+            }
+            else
+            {
+                displayText.Text = string.Join(" + ", keys);
+                displayText.Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+            }
+        }
+        RefreshDisplay();
+
+        var clearBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE74D", FontSize = 14 },
+            Padding = new Thickness(8),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        ToolTipService.SetToolTip(clearBtn, Loc.T("ca_dlg_hotkey_clear"));
+        AutomationProperties.SetName(clearBtn, Loc.T("ca_dlg_hotkey_clear"));
+
+        var closeBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 14 },
+            Padding = new Thickness(8),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        ToolTipService.SetToolTip(closeBtn, Loc.T("ca_dlg_hotkey_close"));
+        AutomationProperties.SetName(closeBtn, Loc.T("ca_dlg_hotkey_close"));
+
+        var topRightBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        topRightBar.Children.Add(clearBtn);
+        topRightBar.Children.Add(closeBtn);
+
+        var hintText = new TextBlock
+        {
+            Text = Loc.T("ca_dlg_hotkey_hint"),
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+
+        var cardGrid = new Grid();
+        cardGrid.Children.Add(displayText);
+        cardGrid.Children.Add(topRightBar);
+        cardGrid.Children.Add(hintText);
+
+        var card = new Border
+        {
+            Width = 380,
+            Height = 210,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(16),
+            Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["SurfaceStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = cardGrid
+        };
+
+        var rootSize = XamlRoot?.Size ?? new Windows.Foundation.Size(960, 640);
+        var backdrop = new Grid
+        {
+            Width = rootSize.Width,
+            Height = rootSize.Height,
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x88, 0x00, 0x00, 0x00))
+        };
+        backdrop.Children.Add(card);
+
+        var popup = new Popup
+        {
+            XamlRoot = XamlRoot,
+            Child = backdrop,
+            IsLightDismissEnabled = false
+        };
+
+        IntPtr hookHandle = IntPtr.Zero;
+        LowLevelKeyboardProc? hookProc = null;
+        long lastEscTicks = 0;
+        var mainWin = App.MainWindowInstance;
+        IntPtr mainHwnd = mainWin != null ? WindowNative.GetWindowHandle(mainWin) : IntPtr.Zero;
+        Windows.Foundation.TypedEventHandler<object, WindowActivatedEventArgs>? onWinActivated = null;
+
+        void CloseAndFinish()
+        {
+            if (mainWin != null && onWinActivated != null)
+            {
+                mainWin.Activated -= onWinActivated;
+                onWinActivated = null;
+            }
+            if (hookHandle != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(hookHandle);
+                hookHandle = IntPtr.Zero;
+            }
+            hookProc = null;
+            popup.IsOpen = false;
+            tcs.TrySetResult(string.Join("+", keys));
+        }
+
+        if (mainWin != null)
+        {
+            onWinActivated = (_, args) =>
+            {
+                if (args.WindowActivationState == WindowActivationState.Deactivated)
+                {
+                    DispatcherQueue.TryEnqueue(CloseAndFinish);
+                }
+            };
+            mainWin.Activated += onWinActivated;
+        }
+
+        clearBtn.Click += (_, _) =>
+        {
+            keys.Clear();
+            lastEscTicks = 0;
+            RefreshDisplay();
+        };
+        closeBtn.Click += (_, _) => CloseAndFinish();
+        popup.Closed += (_, _) => CloseAndFinish();
+        backdrop.Unloaded += (_, _) => CloseAndFinish();
+
+        const int WH_KEYBOARD_LL = 13;
+        const int WM_KEYDOWN = 0x0100;
+        const int WM_SYSKEYDOWN = 0x0104;
+        const int WM_KEYUP = 0x0101;
+        const int WM_SYSKEYUP = 0x0105;
+
+        hookProc = (nCode, wParam, lParam) =>
+        {
+            if (nCode >= 0 && (mainHwnd == IntPtr.Zero || GetForegroundWindow() == mainHwnd))
+            {
+                int msg = wParam.ToInt32();
+                if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+                {
+                    var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+                    uint vk = kb.vkCode;
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (vk == 0x1B)
+                        {
+                            long now = Environment.TickCount64;
+                            if (lastEscTicks != 0 && (now - lastEscTicks) <= 800)
+                            {
+                                keys.Clear();
+                                lastEscTicks = 0;
+                                RefreshDisplay();
+                            }
+                            else
+                            {
+                                lastEscTicks = now;
+                            }
+                            return;
+                        }
+                        lastEscTicks = 0;
+                        string token = VkToCanonicalToken(vk);
+                        if (keys.Count < 4 && !keys.Contains(token, StringComparer.OrdinalIgnoreCase))
+                        {
+                            keys.Add(token);
+                            RefreshDisplay();
+                        }
+                    });
+                    return (IntPtr)1;
+                }
+                if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                {
+                    return (IntPtr)1;
+                }
+            }
+            return CallNextHookEx(hookHandle, nCode, wParam, lParam);
+        };
+
+        hookHandle = SetWindowsHookExW(WH_KEYBOARD_LL, hookProc, GetModuleHandleW(null), 0);
+        popup.IsOpen = true;
+        return tcs.Task;
+    }
+
+    private sealed class ActionEditorFields
+    {
+        public StackPanel Container { get; init; } = new();
+        public Func<string> GetActionType { get; init; } = () => "exe";
+        public Func<string> GetTarget { get; init; } = () => "";
+        public Func<string> GetWebhookMethod { get; init; } = () => "POST";
+        public Func<string> GetWebhookHeaders { get; init; } = () => "";
+        public Func<string> GetWebhookBody { get; init; } = () => "";
+        public Func<string> GetMonitorSpeed { get; init; } = () => "medium";
+        public Func<bool> GetRunAsAdmin { get; init; } = () => false;
+        public Func<bool> GetCloseBeforeExecute { get; init; } = () => false;
+    }
+
+    private ActionEditorFields BuildActionEditorFields(
+        string initialActionType,
+        string initialTarget,
+        string initialWebhookMethod,
+        string initialWebhookHeaders,
+        string initialWebhookBody,
+        string initialMonitorSpeed,
+        bool initialRunAsAdmin,
+        bool initialCloseBeforeExecute,
+        Action<string, BuiltinActionDef?>? onActionSelectionChanged = null)
+    {
+
+        var typeCombo = new ComboBox { Header = Loc.T("ca_dlg_type"), HorizontalAlignment = HorizontalAlignment.Stretch };
+        typeCombo.Items.Add(Loc.T("ca_dlg_type_exe"));
+        typeCombo.Items.Add(Loc.T("ca_dlg_type_cmd"));
+        typeCombo.Items.Add(Loc.T("ca_dlg_type_uri"));
+        typeCombo.Items.Add(Loc.T("ca_dlg_type_hotkey"));
+        typeCombo.Items.Add(Loc.T("ca_dlg_type_webhook"));
+        typeCombo.Items.Add(Loc.T("ca_dlg_type_builtin"));
+        typeCombo.SelectedIndex = initialActionType switch
+        {
+            "exe" => 0,
+            "command" => 1,
+            "uri" => 2,
+            "hotkey" => 3,
+            "webhook" => 4,
+            "builtin" => 5,
+            _ => 0
+        };
+
+        var targetHeader = new TextBlock { Text = Loc.T("ca_dlg_target") };
+        var targetBox = new TextBox
+        {
+            PlaceholderText = Loc.T("ca_dlg_target_exe_ph"),
+            Text = (initialActionType == "builtin" || initialActionType == "hotkey" || initialActionType == "webhook") ? "" : initialTarget
+        };
+        var browseBtn = new Button
+        {
+            Content = Loc.T("ca_dlg_browse"),
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        browseBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                var picker = new FileOpenPicker
+                {
+                    ViewMode = PickerViewMode.List,
+                    SuggestedStartLocation = PickerLocationId.ComputerFolder
+                };
+                picker.FileTypeFilter.Add("*");
+                if (App.MainWindowInstance != null)
+                {
+                    IntPtr hwnd = WindowNative.GetWindowHandle(App.MainWindowInstance);
+                    InitializeWithWindow.Initialize(picker, hwnd);
+                }
+                var file = await picker.PickSingleFileAsync();
+                if (file != null) targetBox.Text = file.Path;
+            }
+            catch { }
+        };
+        var targetInputGrid = new Grid { ColumnSpacing = 8 };
+        targetInputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        targetInputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(targetBox, 0);
+        Grid.SetColumn(browseBtn, 1);
+        targetInputGrid.Children.Add(targetBox);
+        targetInputGrid.Children.Add(browseBtn);
+        var standardTargetPanel = new StackPanel { Spacing = 6 };
+        standardTargetPanel.Children.Add(targetHeader);
+        standardTargetPanel.Children.Add(targetInputGrid);
+
+        string recordedHotkey = initialActionType == "hotkey" ? initialTarget : "";
+        var hotkeyPreviewBox = new TextBox
+        {
+            IsReadOnly = true,
+            Text = FormatHotkeyDisplay(recordedHotkey)
+        };
+        var recordHotkeyBtn = new Button
+        {
+            Content = Loc.T("ca_dlg_hotkey_record"),
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        recordHotkeyBtn.Click += async (_, _) =>
+        {
+            recordedHotkey = await ShowHotkeyRecorderPopupAsync(recordedHotkey);
+            hotkeyPreviewBox.Text = FormatHotkeyDisplay(recordedHotkey);
+        };
+        var hotkeyRowGrid = new Grid { ColumnSpacing = 8 };
+        hotkeyRowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hotkeyRowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(hotkeyPreviewBox, 0);
+        Grid.SetColumn(recordHotkeyBtn, 1);
+        hotkeyRowGrid.Children.Add(hotkeyPreviewBox);
+        hotkeyRowGrid.Children.Add(recordHotkeyBtn);
+        var hotkeyPanel = new StackPanel { Spacing = 6 };
+        hotkeyPanel.Children.Add(new TextBlock { Text = Loc.T("ca_dlg_type_hotkey") });
+        hotkeyPanel.Children.Add(hotkeyRowGrid);
+
+        var builtinCombo = new ComboBox
+        {
+            Header = Loc.T("ca_dlg_builtin_select"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        int selBuiltin = 0;
+        for (int i = 0; i < BuiltinActions.Length; i++)
+        {
+            builtinCombo.Items.Add(new ComboBoxItem { Content = Loc.T(BuiltinActions[i].LocKey), Tag = BuiltinActions[i].Key });
+            if (string.Equals(initialTarget, BuiltinActions[i].Key, StringComparison.OrdinalIgnoreCase))
+                selBuiltin = i;
+        }
+        builtinCombo.SelectedIndex = selBuiltin;
+
+        var monitorSpeedCombo = new ComboBox
+        {
+            Header = Loc.T("ca_dlg_monitor_speed"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        monitorSpeedCombo.Items.Add(new ComboBoxItem { Content = Loc.T("ca_speed_slow"), Tag = "slow" });
+        monitorSpeedCombo.Items.Add(new ComboBoxItem { Content = Loc.T("ca_speed_medium"), Tag = "medium" });
+        monitorSpeedCombo.Items.Add(new ComboBoxItem { Content = Loc.T("ca_speed_fast"), Tag = "fast" });
+        monitorSpeedCombo.SelectedIndex = initialMonitorSpeed?.ToLowerInvariant() switch
+        {
+            "slow" => 0,
+            "fast" => 2,
+            _ => 1
+        };
+
+        var webhookMethodCombo = new ComboBox
+        {
+            Header = Loc.T("ca_dlg_webhook_method"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        string[] methods = { "POST", "GET", "PUT", "DELETE" };
+        int selMethod = 0;
+        for (int i = 0; i < methods.Length; i++)
+        {
+            webhookMethodCombo.Items.Add(methods[i]);
+            if (string.Equals(initialWebhookMethod, methods[i], StringComparison.OrdinalIgnoreCase))
+                selMethod = i;
+        }
+        webhookMethodCombo.SelectedIndex = selMethod;
+
+        var webhookUrlBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_webhook_url"),
+            PlaceholderText = Loc.T("ca_dlg_webhook_url_ph"),
+            Text = initialActionType == "webhook" ? initialTarget : ""
+        };
+        var webhookHeadersBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_webhook_headers"),
+            PlaceholderText = Loc.T("ca_dlg_webhook_headers_ph"),
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 60,
+            MaxHeight = 110,
+            Text = initialWebhookHeaders
+        };
+        var webhookBodyBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_webhook_body"),
+            PlaceholderText = Loc.T("ca_dlg_webhook_body_ph"),
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 68,
+            MaxHeight = 130,
+            Text = initialWebhookBody
+        };
+        var webhookPanel = new StackPanel { Spacing = 10 };
+        webhookPanel.Children.Add(webhookMethodCombo);
+        webhookPanel.Children.Add(webhookUrlBox);
+        webhookPanel.Children.Add(webhookHeadersBox);
+        webhookPanel.Children.Add(webhookBodyBox);
+
+        var runAsAdminCheck = new CheckBox
+        {
+            Content = Loc.T("ca_run_as_admin"),
+            IsChecked = initialRunAsAdmin
+        };
+        var closeCheck = new CheckBox
+        {
+            Content = Loc.T("ca_close_first"),
+            IsChecked = initialCloseBeforeExecute
+        };
+
+        string GetSelectedType() => typeCombo.SelectedIndex switch
+        {
+            0 => "exe",
+            1 => "command",
+            2 => "uri",
+            3 => "hotkey",
+            4 => "webhook",
+            _ => "builtin"
+        };
+
+        void UpdateVisibility()
+        {
+            string t = GetSelectedType();
+            standardTargetPanel.Visibility = (t == "exe" || t == "command" || t == "uri") ? Visibility.Visible : Visibility.Collapsed;
+            browseBtn.Visibility = (t == "exe") ? Visibility.Visible : Visibility.Collapsed;
+            hotkeyPanel.Visibility = (t == "hotkey") ? Visibility.Visible : Visibility.Collapsed;
+            webhookPanel.Visibility = (t == "webhook") ? Visibility.Visible : Visibility.Collapsed;
+            builtinCombo.Visibility = (t == "builtin") ? Visibility.Visible : Visibility.Collapsed;
+
+            if (t == "exe") targetBox.PlaceholderText = Loc.T("ca_dlg_target_exe_ph");
+            else if (t == "command") targetBox.PlaceholderText = Loc.T("ca_dlg_target_cmd_ph");
+            else if (t == "uri") targetBox.PlaceholderText = Loc.T("ca_dlg_target_uri_ph");
+
+            string biKey = (builtinCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+            bool isMonitor = (t == "builtin") &&
+                (biKey == "monitor_cpu" || biKey == "monitor_gpu" || biKey == "monitor_ram");
+            monitorSpeedCombo.Visibility = isMonitor ? Visibility.Visible : Visibility.Collapsed;
+            runAsAdminCheck.Visibility = (t == "exe" || t == "command" || (t == "builtin" && biKey == "taskmgr"))
+                ? Visibility.Visible : Visibility.Collapsed;
+
+            bool showBody = webhookMethodCombo.SelectedIndex != 1;
+            webhookBodyBox.Visibility = showBody ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void NotifySelection(bool fromUserChange)
+        {
+            string t = GetSelectedType();
+            BuiltinActionDef? def = null;
+            if (t == "builtin")
+            {
+                int biIdx = builtinCombo.SelectedIndex;
+                if (biIdx >= 0 && biIdx < BuiltinActions.Length) def = BuiltinActions[biIdx];
+            }
+            if (fromUserChange && def != null && def.IsStateful)
+            {
+                closeCheck.IsChecked = false;
+            }
+            onActionSelectionChanged?.Invoke(t, def);
+        }
+
+        typeCombo.SelectionChanged += (_, _) =>
+        {
+            UpdateVisibility();
+            NotifySelection(fromUserChange: true);
+        };
+        builtinCombo.SelectionChanged += (_, _) =>
+        {
+            UpdateVisibility();
+            NotifySelection(fromUserChange: true);
+        };
+        webhookMethodCombo.SelectionChanged += (_, _) => UpdateVisibility();
+
+        UpdateVisibility();
+        NotifySelection(fromUserChange: false);
+
+        var container = new StackPanel { Spacing = 12 };
+        container.Children.Add(typeCombo);
+        container.Children.Add(standardTargetPanel);
+        container.Children.Add(hotkeyPanel);
+        container.Children.Add(builtinCombo);
+        container.Children.Add(monitorSpeedCombo);
+        container.Children.Add(webhookPanel);
+        container.Children.Add(closeCheck);
+        container.Children.Add(runAsAdminCheck);
+
+        return new ActionEditorFields
+        {
+            Container = container,
+            GetActionType = GetSelectedType,
+            GetTarget = () =>
+            {
+                string t = GetSelectedType();
+                if (t == "builtin") return (builtinCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "screenshot";
+                if (t == "hotkey") return recordedHotkey;
+                if (t == "webhook") return webhookUrlBox.Text.Trim();
+                return targetBox.Text.Trim();
+            },
+            GetWebhookMethod = () => webhookMethodCombo.SelectedItem as string ?? "POST",
+            GetWebhookHeaders = () => webhookHeadersBox.Text ?? "",
+            GetWebhookBody = () => webhookMethodCombo.SelectedIndex == 1 ? "" : (webhookBodyBox.Text ?? ""),
+            GetMonitorSpeed = () => (monitorSpeedCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "medium",
+            GetRunAsAdmin = () => runAsAdminCheck.Visibility == Visibility.Visible && runAsAdminCheck.IsChecked == true,
+            GetCloseBeforeExecute = () => closeCheck.IsChecked == true
+        };
+    }
 
     private static DataTemplate? _glyphItemTemplate;
     private static ItemsPanelTemplate? _glyphPanelTemplate;
@@ -47,11 +741,14 @@ public sealed partial class CustomActionsPage : Page
     {
         CaTitleText.Text = Loc.T("ca_title");
         CaDescText.Text = Loc.T("ca_desc");
+        CaAddFolderText.Text = Loc.T("ca_add_folder");
         CaAddText.Text = Loc.T("ca_add");
+        AutomationProperties.SetName(AddFolderBtn, Loc.T("ca_add_folder"));
+        AutomationProperties.SetName(AddActionBtn, Loc.T("ca_add"));
     }
 
     private int CountEnabledFooterButtons(CustomActionItem? exclude = null) =>
-        App.Config.Current.CustomActions.Count(a => a != exclude && a.Enabled && a.Placement == "footer");
+        App.Config.Current.CustomActions.Count(a => a != exclude && a.Enabled && a.ActionType != "folder" && string.IsNullOrEmpty(a.FolderId) && a.Placement == "footer");
 
     private async Task ShowFooterLimitDialogAsync()
     {
@@ -101,120 +798,266 @@ public sealed partial class CustomActionsPage : Page
 
     private void Populate()
     {
+        FoldersListPanel.Children.Clear();
         ActionsListPanel.Children.Clear();
         var list = App.Config.Current.CustomActions;
 
+        var folders = list.Where(a => string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase)).ToList();
+        var folderIds = new HashSet<string>(folders.Select(f => f.Id), StringComparer.OrdinalIgnoreCase);
+
+        FoldersListPanel.Visibility = folders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var folder in folders)
+        {
+            var children = list.Where(a => !string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase) &&
+                                           string.Equals(a.FolderId, folder.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+            FoldersListPanel.Children.Add(BuildFolderExpander(folder, children));
+        }
+
         foreach (var act in list)
         {
-            var card = new Border
+            if (string.Equals(act.ActionType, "folder", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(act.FolderId) && folderIds.Contains(act.FolderId)) continue;
+            ActionsListPanel.Children.Add(BuildActionCard(act, inFolder: false));
+        }
+    }
+
+    private UIElement BuildFolderExpander(CustomActionItem folder, List<CustomActionItem> children)
+    {
+        var headerGrid = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 10, 0, 10) };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var iconBox = new Border
+        {
+            Width = 34,
+            Height = 34,
+            Margin = new Thickness(0, 0, 4, 0),
+            CornerRadius = new CornerRadius(6),
+            Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+            Child = IconService.CreateIconElement(folder.Glyph, folder.IconDarkPath, folder.IconLightPath, ActualTheme, 16)
+        };
+        Grid.SetColumn(iconBox, 0);
+
+        var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock
+        {
+            Text = folder.Title,
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            TextWrapping = TextWrapping.Wrap
+        });
+        string folderSub = string.Format(Loc.T("ca_folder_sub_fmt"), children.Count);
+        if (!string.IsNullOrEmpty(folder.FolderActionType))
+        {
+            folderSub += " · " + FormatActionSummary(folder.FolderActionType, folder.Target, folder.WebhookMethod);
+        }
+        info.Children.Add(new TextBlock
+        {
+            Text = folderSub,
+            FontSize = 11,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(info, 1);
+
+        var sw = new ToggleSwitch
+        {
+            IsOn = folder.Enabled,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        sw.Toggled += (_, _) =>
+        {
+            folder.Enabled = sw.IsOn;
+            App.Config.Save();
+        };
+        Grid.SetColumn(sw, 2);
+
+        var editBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE70F", FontSize = 14 },
+            Padding = new Thickness(7),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(editBtn, Loc.T("ca_edit"));
+        editBtn.Click += async (_, _) => await ShowFolderEditorDialogAsync(folder);
+        Grid.SetColumn(editBtn, 3);
+
+        var delBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE74D", FontSize = 14 },
+            Padding = new Thickness(7),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(delBtn, Loc.T("ca_delete"));
+        delBtn.Click += async (_, _) => await ShowDeleteFolderDialogAsync(folder);
+        Grid.SetColumn(delBtn, 4);
+
+        headerGrid.Children.Add(iconBox);
+        headerGrid.Children.Add(info);
+        headerGrid.Children.Add(sw);
+        headerGrid.Children.Add(editBtn);
+        headerGrid.Children.Add(delBtn);
+
+        var contentPanel = new StackPanel { Spacing = 8 };
+        if (children.Count == 0)
+        {
+            contentPanel.Children.Add(new TextBlock
             {
-                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(14, 12, 14, 12)
-            };
-
-            var rootStack = new StackPanel { Spacing = 8 };
-
-            var topRow = new Grid { ColumnSpacing = 8 };
-            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var iconBox = new Border
-            {
-                Width = 34,
-                Height = 34,
-                Margin = new Thickness(0, 0, 4, 0),
-                CornerRadius = new CornerRadius(6),
-                Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
-                Child = IconService.CreateIconElement(act.Glyph, act.IconDarkPath, act.IconLightPath, ActualTheme, 16)
-            };
-            Grid.SetColumn(iconBox, 0);
-
-            var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock
-            {
-                Text = act.Title,
-                Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                Text = Loc.T("ca_folder_empty_hint"),
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 TextWrapping = TextWrapping.Wrap
             });
-            info.Children.Add(new TextBlock
+        }
+        else
+        {
+            foreach (var child in children)
             {
-                Text = $"[{act.ActionType}] {act.Target}",
-                FontSize = 11,
-                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            Grid.SetColumn(info, 1);
+                contentPanel.Children.Add(BuildActionCard(child, inFolder: true));
+            }
+        }
 
-            var sw = new ToggleSwitch
-            {
-                IsOn = act.Enabled,
-                OnContent = "",
-                OffContent = "",
-                MinWidth = 0,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            bool revertingSw = false;
-            sw.Toggled += async (_, _) =>
-            {
-                if (revertingSw) return;
-                if (sw.IsOn && act.Placement == "footer" && CountEnabledFooterButtons(act) >= MaxFooterButtons)
-                {
-                    revertingSw = true;
-                    sw.IsOn = false;
-                    revertingSw = false;
-                    await ShowFooterLimitDialogAsync();
-                    return;
-                }
-                act.Enabled = sw.IsOn;
-                App.Config.Save();
-            };
-            Grid.SetColumn(sw, 2);
+        bool focusThis = !string.IsNullOrWhiteSpace(PendingExpandFolderId) &&
+            string.Equals(PendingExpandFolderId, folder.Id, StringComparison.OrdinalIgnoreCase);
+        if (focusThis)
+        {
+            _expandedFolderIds.Add(folder.Id);
+            PendingExpandFolderId = null;
+        }
 
-            var editBtn = new Button
-            {
-                Content = new FontIcon { Glyph = "\uE70F", FontSize = 14 },
-                Padding = new Thickness(7),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            ToolTipService.SetToolTip(editBtn, Loc.T("ca_edit"));
-            editBtn.Click += async (_, _) => await ShowActionEditorDialogAsync(act);
-            Grid.SetColumn(editBtn, 3);
+        var exp = new Expander
+        {
+            IsExpanded = _expandedFolderIds.Contains(folder.Id),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            CornerRadius = new CornerRadius(8),
+            Header = headerGrid,
+            Content = contentPanel
+        };
+        exp.Expanding += (_, _) => _expandedFolderIds.Add(folder.Id);
+        exp.Collapsed += (_, _) => _expandedFolderIds.Remove(folder.Id);
+        if (focusThis)
+        {
+            exp.Loaded += (_, _) => exp.StartBringIntoView();
+        }
+        return exp;
+    }
 
-            var delBtn = new Button
-            {
-                Content = new FontIcon { Glyph = "\uE74D", FontSize = 14 },
-                Padding = new Thickness(7),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            ToolTipService.SetToolTip(delBtn, Loc.T("ca_delete"));
-            delBtn.Click += (_, _) =>
-            {
-                App.Config.Current.CustomActions.Remove(act);
-                App.Config.Save();
-                Populate();
-            };
-            Grid.SetColumn(delBtn, 4);
+    private UIElement BuildActionCard(CustomActionItem act, bool inFolder)
+    {
+        var card = new Border
+        {
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 12, 14, 12)
+        };
 
-            topRow.Children.Add(iconBox);
-            topRow.Children.Add(info);
-            topRow.Children.Add(sw);
-            topRow.Children.Add(editBtn);
-            topRow.Children.Add(delBtn);
+        var rootStack = new StackPanel { Spacing = 8 };
 
-            var optRow = new Grid { ColumnSpacing = 14, Margin = new Thickness(46, 0, 0, 0) };
+        var topRow = new Grid { ColumnSpacing = 8 };
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var iconBox = new Border
+        {
+            Width = 34,
+            Height = 34,
+            Margin = new Thickness(0, 0, 4, 0),
+            CornerRadius = new CornerRadius(6),
+            Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+            Child = IconService.CreateIconElement(act.Glyph, act.IconDarkPath, act.IconLightPath, ActualTheme, 16)
+        };
+        Grid.SetColumn(iconBox, 0);
+
+        var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(new TextBlock
+        {
+            Text = Loc.ResolveActionDisplayTitle(act),
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            TextWrapping = TextWrapping.Wrap
+        });
+        info.Children.Add(new TextBlock
+        {
+            Text = FormatActionSummary(act),
+            FontSize = 11,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(info, 1);
+
+        var sw = new ToggleSwitch
+        {
+            IsOn = act.Enabled,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        bool revertingSw = false;
+        sw.Toggled += async (_, _) =>
+        {
+            if (revertingSw) return;
+            if (!inFolder && sw.IsOn && act.Placement == "footer" && CountEnabledFooterButtons(act) >= MaxFooterButtons)
+            {
+                revertingSw = true;
+                sw.IsOn = false;
+                revertingSw = false;
+                await ShowFooterLimitDialogAsync();
+                return;
+            }
+            act.Enabled = sw.IsOn;
+            App.Config.Save();
+        };
+        Grid.SetColumn(sw, 2);
+
+        var editBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE70F", FontSize = 14 },
+            Padding = new Thickness(7),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(editBtn, Loc.T("ca_edit"));
+        editBtn.Click += async (_, _) => await ShowActionEditorDialogAsync(act);
+        Grid.SetColumn(editBtn, 3);
+
+        var delBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE74D", FontSize = 14 },
+            Padding = new Thickness(7),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(delBtn, Loc.T("ca_delete"));
+        delBtn.Click += (_, _) =>
+        {
+            App.Config.Current.CustomActions.Remove(act);
+            App.Config.Save();
+            Populate();
+        };
+        Grid.SetColumn(delBtn, 4);
+
+        topRow.Children.Add(iconBox);
+        topRow.Children.Add(info);
+        topRow.Children.Add(sw);
+        topRow.Children.Add(editBtn);
+        topRow.Children.Add(delBtn);
+
+        var optRow = new Grid { ColumnSpacing = 14, Margin = new Thickness(46, 0, 0, 0) };
+        int colIdx = 0;
+        if (!inFolder)
+        {
             optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
             var placementCombo = new ComboBox
             {
-                MinWidth = 96,
                 VerticalAlignment = VerticalAlignment.Center
             };
             placementCombo.Items.Add(Loc.T("ca_place_tile"));
@@ -236,8 +1079,32 @@ public sealed partial class CustomActionsPage : Page
                 act.Placement = wantFooter ? "footer" : "tile";
                 App.Config.Save();
             };
-            Grid.SetColumn(placementCombo, 0);
+            Grid.SetColumn(placementCombo, colIdx++);
+            optRow.Children.Add(placementCombo);
+        }
 
+        bool supportsAdmin = string.Equals(act.ActionType, "exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(act.ActionType, "command", StringComparison.OrdinalIgnoreCase)
+            || (string.Equals(act.ActionType, "builtin", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(act.Target, "taskmgr", StringComparison.OrdinalIgnoreCase));
+
+        optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = supportsAdmin ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
+
+        var closeCheck = new CheckBox
+        {
+            Content = new TextBlock { Text = Loc.T("ca_close_first"), TextWrapping = TextWrapping.Wrap },
+            IsChecked = act.CloseBeforeExecute,
+            MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        closeCheck.Checked += (_, _) => { act.CloseBeforeExecute = true; App.Config.Save(); };
+        closeCheck.Unchecked += (_, _) => { act.CloseBeforeExecute = false; App.Config.Save(); };
+        Grid.SetColumn(closeCheck, colIdx++);
+        optRow.Children.Add(closeCheck);
+
+        if (supportsAdmin)
+        {
+            optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var runAsAdminCheck = new CheckBox
             {
                 Content = new TextBlock { Text = Loc.T("ca_run_as_admin"), TextWrapping = TextWrapping.Wrap },
@@ -247,39 +1114,68 @@ public sealed partial class CustomActionsPage : Page
             };
             runAsAdminCheck.Checked += (_, _) => { act.RunAsAdmin = true; App.Config.Save(); };
             runAsAdminCheck.Unchecked += (_, _) => { act.RunAsAdmin = false; App.Config.Save(); };
-            Grid.SetColumn(runAsAdminCheck, 1);
-
-            var closeCheck = new CheckBox
-            {
-                Content = new TextBlock { Text = Loc.T("ca_close_first"), TextWrapping = TextWrapping.Wrap },
-                IsChecked = act.CloseBeforeExecute,
-                MinWidth = 0,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            closeCheck.Checked += (_, _) => { act.CloseBeforeExecute = true; App.Config.Save(); };
-            closeCheck.Unchecked += (_, _) => { act.CloseBeforeExecute = false; App.Config.Save(); };
-            Grid.SetColumn(closeCheck, 2);
-
-            optRow.Children.Add(placementCombo);
+            Grid.SetColumn(runAsAdminCheck, colIdx);
             optRow.Children.Add(runAsAdminCheck);
-            optRow.Children.Add(closeCheck);
+        }
 
-            rootStack.Children.Add(topRow);
-            rootStack.Children.Add(optRow);
-            card.Child = rootStack;
-            ActionsListPanel.Children.Add(card);
+        rootStack.Children.Add(topRow);
+        rootStack.Children.Add(optRow);
+        card.Child = rootStack;
+        return card;
+    }
+
+    private async Task ShowDeleteFolderDialogAsync(CustomActionItem folder)
+    {
+        var children = App.Config.Current.CustomActions
+            .Where(a => !string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(a.FolderId, folder.Id, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var dlg = new ContentDialog
+        {
+            Title = Loc.T("ca_del_folder_title"),
+            Content = children.Count > 0
+                ? string.Format(Loc.T("ca_del_folder_body_fmt"), folder.Title, children.Count)
+                : string.Format(Loc.T("ca_del_folder_empty_body_fmt"), folder.Title),
+            PrimaryButtonText = Loc.T("ca_del_folder_with_children"),
+            SecondaryButtonText = Loc.T("ca_del_folder_ungroup"),
+            CloseButtonText = Loc.T("ca_dlg_cancel"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+
+        var result = await dlg.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            App.Config.Current.CustomActions.Remove(folder);
+            foreach (var c in children)
+            {
+                App.Config.Current.CustomActions.Remove(c);
+            }
+            App.Config.Save();
+            Populate();
+        }
+        else if (result == ContentDialogResult.Secondary)
+        {
+            App.Config.Current.CustomActions.Remove(folder);
+            foreach (var c in children)
+            {
+                c.FolderId = "";
+            }
+            App.Config.Save();
+            Populate();
         }
     }
 
-    private async void AddAction_Click(object sender, RoutedEventArgs e)
+    private async void AddFolder_Click(object sender, RoutedEventArgs e)
     {
-        await ShowActionEditorDialogAsync(null);
+        await ShowFolderEditorDialogAsync(null);
     }
 
-    private async Task ShowActionEditorDialogAsync(CustomActionItem? existing)
+    private async Task ShowFolderEditorDialogAsync(CustomActionItem? existing)
     {
         bool isEdit = existing != null;
-        string selectedGlyph = existing?.Glyph ?? "\uE8EF";
+        string selectedGlyph = existing?.Glyph ?? "\uE8B7";
         string selectedDarkPath = existing?.IconDarkPath ?? "";
         string selectedLightPath = existing?.IconLightPath ?? "";
 
@@ -292,11 +1188,250 @@ public sealed partial class CustomActionsPage : Page
 
         var titleBox = new TextBox
         {
-            Header = Loc.T("ca_dlg_name"),
-            PlaceholderText = Loc.T("ca_dlg_name_ph"),
-            Text = existing?.Title ?? Loc.T("ca_dlg_name_def")
+            Header = Loc.T("ca_dlg_folder_name"),
+            PlaceholderText = Loc.T("ca_dlg_folder_name_ph"),
+            Text = existing?.Title ?? Loc.T("ca_dlg_folder_name_def")
         };
 
+        bool hasPrimaryAction = !string.IsNullOrEmpty(existing?.FolderActionType);
+
+        var enableActionHeader = new StackPanel { Spacing = 2 };
+        enableActionHeader.Children.Add(new TextBlock { Text = Loc.T("ca_dlg_folder_enable_act") });
+        enableActionHeader.Children.Add(new TextBlock
+        {
+            Text = Loc.T("ca_dlg_folder_enable_act_desc"),
+            FontSize = 11,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        var enableActionToggle = new ToggleSwitch
+        {
+            Header = enableActionHeader,
+            IsOn = hasPrimaryAction,
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0
+        };
+
+        Action? folderRefreshIcon = null;
+        UIElement? folderIconSectionRef = null;
+        void SetFolderIconLocked(bool locked, BuiltinActionDef? biDef)
+        {
+            if (locked && biDef != null)
+            {
+                selectedGlyph = biDef.DefaultGlyph;
+                selectedDarkPath = "";
+                selectedLightPath = "";
+                folderRefreshIcon?.Invoke();
+            }
+            if (folderIconSectionRef is Panel ip)
+            {
+                foreach (var child in ip.Children)
+                {
+                    if (child is Panel row)
+                    {
+                        foreach (var rc in row.Children)
+                            if (rc is Control c) c.IsEnabled = !locked;
+                    }
+                }
+            }
+        }
+
+        bool updatingActionTitleAuto = false;
+        string savedActionTitle = existing?.FolderActionTitle ?? "";
+        var actionTitleBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_folder_act_name"),
+            PlaceholderText = Loc.T("ca_dlg_name_ph"),
+            Text = savedActionTitle
+        };
+        actionTitleBox.TextChanged += (_, _) =>
+        {
+            if (!updatingActionTitleAuto && actionTitleBox.IsEnabled) savedActionTitle = actionTitleBox.Text;
+        };
+
+        void UpdateFolderActionTitleLock(bool enabled, string selType, BuiltinActionDef? biDef)
+        {
+            bool lockTitle = enabled && selType == "builtin" && biDef != null && (biDef.IsStateful || biDef.IsMonitor);
+            updatingActionTitleAuto = true;
+            if (lockTitle && biDef != null)
+            {
+                actionTitleBox.Text = Loc.T(biDef.LocKey);
+                actionTitleBox.IsEnabled = false;
+            }
+            else
+            {
+                if (!actionTitleBox.IsEnabled) actionTitleBox.Text = savedActionTitle;
+                actionTitleBox.IsEnabled = true;
+            }
+            updatingActionTitleAuto = false;
+        }
+
+        var actionFields = BuildActionEditorFields(
+            initialActionType: string.IsNullOrEmpty(existing?.FolderActionType) ? "exe" : existing.FolderActionType,
+            initialTarget: existing?.Target ?? "",
+            initialWebhookMethod: existing?.WebhookMethod ?? "POST",
+            initialWebhookHeaders: existing?.WebhookHeaders ?? "",
+            initialWebhookBody: existing?.WebhookBody ?? "",
+            initialMonitorSpeed: existing?.MonitorSpeed ?? "medium",
+            initialRunAsAdmin: existing?.RunAsAdmin ?? false,
+            initialCloseBeforeExecute: existing != null && hasPrimaryAction ? existing.CloseBeforeExecute : true,
+            onActionSelectionChanged: (selType, biDef) =>
+            {
+                bool lockIcon = enableActionToggle.IsOn && selType == "builtin" && biDef != null;
+                SetFolderIconLocked(lockIcon, biDef);
+                UpdateFolderActionTitleLock(enableActionToggle.IsOn, selType, biDef);
+            });
+        actionFields.Container.Children.Insert(0, actionTitleBox);
+        actionFields.Container.Visibility = hasPrimaryAction ? Visibility.Visible : Visibility.Collapsed;
+
+        var iconSection = BuildIconPickerSection(
+            dlgNoticeBar,
+            () => (selectedGlyph, selectedDarkPath, selectedLightPath),
+            (g, dp, lp) => { selectedGlyph = g; selectedDarkPath = dp; selectedLightPath = lp; },
+            ref folderRefreshIcon,
+            () => enableActionToggle.IsOn
+                ? ResolveRecommendedIconAsync(actionFields.GetActionType(), actionFields.GetTarget())
+                : Task.FromResult(("\uE8B7", "", "")));
+        folderIconSectionRef = iconSection;
+        if (hasPrimaryAction && actionFields.GetActionType() == "builtin")
+        {
+            var initBi = FindBuiltinDef(actionFields.GetTarget());
+            SetFolderIconLocked(true, initBi);
+            UpdateFolderActionTitleLock(true, "builtin", initBi);
+        }
+
+        enableActionToggle.Toggled += (_, _) =>
+        {
+            actionFields.Container.Visibility = enableActionToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+            string curType = actionFields.GetActionType();
+            var curBi = curType == "builtin" ? FindBuiltinDef(actionFields.GetTarget()) : null;
+            bool lockIcon = enableActionToggle.IsOn && curType == "builtin";
+            SetFolderIconLocked(lockIcon, lockIcon ? curBi : null);
+            UpdateFolderActionTitleLock(enableActionToggle.IsOn, curType, curBi);
+        };
+
+        var panel = new StackPanel { Spacing = 12, MinWidth = 440, MaxWidth = 520, Padding = new Thickness(0, 0, 12, 0) };
+        panel.Children.Add(dlgNoticeBar);
+        panel.Children.Add(titleBox);
+        panel.Children.Add(iconSection);
+        panel.Children.Add(enableActionToggle);
+        panel.Children.Add(actionFields.Container);
+
+        double maxDialogH = Math.Max(320, (XamlRoot?.Size.Height ?? 680) - 40);
+        double maxContentH = Math.Max(180, maxDialogH - 180);
+        var dialog = new ContentDialog
+        {
+            Title = isEdit ? Loc.T("ca_dlg_folder_edit_title") : Loc.T("ca_dlg_folder_add_title"),
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                MaxHeight = maxContentH,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            },
+            PrimaryButtonText = isEdit ? Loc.T("ca_dlg_save") : Loc.T("ca_dlg_add"),
+            CloseButtonText = Loc.T("ca_dlg_cancel"),
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 600.0;
+        dialog.Resources["ContentDialogMaxHeight"] = maxDialogH;
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        string finalTitle = string.IsNullOrWhiteSpace(titleBox.Text) ? Loc.T("ca_dlg_folder_name_def") : titleBox.Text.Trim();
+        string finalFolderActType = "";
+        string finalFolderActTitle = "";
+        string finalTarget = "";
+        string finalWhMethod = "POST";
+        string finalWhHeaders = "";
+        string finalWhBody = "";
+        string finalMonitorSpeed = "medium";
+        bool finalRunAsAdmin = false;
+        bool finalClose = false;
+
+        if (enableActionToggle.IsOn)
+        {
+            finalFolderActType = actionFields.GetActionType();
+            finalTarget = actionFields.GetTarget();
+            finalWhMethod = actionFields.GetWebhookMethod();
+            finalWhHeaders = actionFields.GetWebhookHeaders();
+            finalWhBody = actionFields.GetWebhookBody();
+            finalMonitorSpeed = actionFields.GetMonitorSpeed();
+            finalRunAsAdmin = actionFields.GetRunAsAdmin();
+            finalClose = actionFields.GetCloseBeforeExecute();
+
+            if (finalFolderActType == "builtin")
+            {
+                var biDef = FindBuiltinDef(finalTarget);
+                if (biDef != null && (biDef.IsStateful || biDef.IsMonitor || string.IsNullOrWhiteSpace(actionTitleBox.Text)))
+                    finalFolderActTitle = Loc.T(biDef.LocKey);
+                else
+                    finalFolderActTitle = actionTitleBox.Text.Trim();
+            }
+            else
+            {
+                finalFolderActTitle = string.IsNullOrWhiteSpace(actionTitleBox.Text)
+                    ? (!string.IsNullOrWhiteSpace(finalTarget) ? finalTarget : Loc.T("ca_dlg_custom_def"))
+                    : actionTitleBox.Text.Trim();
+            }
+        }
+
+        if (existing != null)
+        {
+            existing.Title = finalTitle;
+            existing.Glyph = selectedGlyph;
+            existing.IconDarkPath = selectedDarkPath;
+            existing.IconLightPath = selectedLightPath;
+            existing.FolderActionType = finalFolderActType;
+            existing.FolderActionTitle = finalFolderActTitle;
+            existing.Target = finalTarget;
+            existing.WebhookMethod = finalWhMethod;
+            existing.WebhookHeaders = finalWhHeaders;
+            existing.WebhookBody = finalWhBody;
+            existing.MonitorSpeed = finalMonitorSpeed;
+            existing.RunAsAdmin = finalRunAsAdmin;
+            existing.CloseBeforeExecute = finalClose;
+        }
+        else
+        {
+            App.Config.Current.CustomActions.Add(new CustomActionItem
+            {
+                Id = Guid.NewGuid().ToString("N")[..8],
+                Title = finalTitle,
+                Glyph = selectedGlyph,
+                IconDarkPath = selectedDarkPath,
+                IconLightPath = selectedLightPath,
+                ActionType = "folder",
+                FolderActionType = finalFolderActType,
+                FolderActionTitle = finalFolderActTitle,
+                Target = finalTarget,
+                WebhookMethod = finalWhMethod,
+                WebhookHeaders = finalWhHeaders,
+                WebhookBody = finalWhBody,
+                MonitorSpeed = finalMonitorSpeed,
+                Placement = "tile",
+                FolderId = "",
+                RunAsAdmin = finalRunAsAdmin,
+                CloseBeforeExecute = finalClose,
+                Enabled = true
+            });
+        }
+
+        App.Config.Save();
+        Populate();
+    }
+
+    private UIElement BuildIconPickerSection(
+        InfoBar dlgNoticeBar,
+        Func<(string glyph, string darkPath, string lightPath)> getter,
+        Action<string, string, string> setter,
+        ref Action? refreshPreviewOut,
+        Func<Task<(string glyph, string darkPath, string lightPath)>>? recommendIconAsync = null)
+    {
         var previewBox = new Border
         {
             Width = 38,
@@ -309,8 +1444,10 @@ public sealed partial class CustomActionsPage : Page
 
         void RefreshPreview()
         {
-            previewBox.Child = IconService.CreateIconElement(selectedGlyph, selectedDarkPath, selectedLightPath, ActualTheme, 18);
+            var (g, dp, lp) = getter();
+            previewBox.Child = IconService.CreateIconElement(g, dp, lp, ActualTheme, 18);
         }
+        refreshPreviewOut = RefreshPreview;
         RefreshPreview();
 
         var pickBtn = new Button
@@ -341,12 +1478,13 @@ public sealed partial class CustomActionsPage : Page
         ScrollViewer.SetHorizontalScrollBarVisibility(glyphGrid, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(glyphGrid, ScrollBarVisibility.Auto);
 
-        if (!IconService.HasCustomIcon(selectedDarkPath, selectedLightPath))
+        var init = getter();
+        if (!IconService.HasCustomIcon(init.darkPath, init.lightPath))
         {
             int idx = -1;
             for (int i = 0; i < allGlyphs.Count; i++)
             {
-                if (allGlyphs[i] == selectedGlyph) { idx = i; break; }
+                if (allGlyphs[i] == init.glyph) { idx = i; break; }
             }
             if (idx >= 0) glyphGrid.SelectedIndex = idx;
         }
@@ -355,9 +1493,7 @@ public sealed partial class CustomActionsPage : Page
         {
             if (args.ClickedItem is string g)
             {
-                selectedGlyph = g;
-                selectedDarkPath = "";
-                selectedLightPath = "";
+                setter(g, "", "");
                 RefreshPreview();
                 flyout.Hide();
             }
@@ -414,8 +1550,7 @@ public sealed partial class CustomActionsPage : Page
                 if (file == null) return;
 
                 var imported = await IconService.ImportCustomImageAsync(file.Path);
-                selectedDarkPath = imported.DarkPath;
-                selectedLightPath = imported.LightPath;
+                setter(getter().glyph, imported.DarkPath, imported.LightPath);
                 RefreshPreview();
 
                 if (imported.WasCropped)
@@ -458,62 +1593,202 @@ public sealed partial class CustomActionsPage : Page
         var iconRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         iconRow.Children.Add(previewBox);
         iconRow.Children.Add(pickBtn);
+        if (recommendIconAsync != null)
+        {
+            var recBtn = new Button
+            {
+                Content = Loc.T("ca_icon_recommended"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            recBtn.Click += async (_, _) =>
+            {
+                recBtn.IsEnabled = false;
+                try
+                {
+                    var (g, dp, lp) = await recommendIconAsync();
+                    setter(g, dp, lp);
+                    RefreshPreview();
+                }
+                finally
+                {
+                    recBtn.IsEnabled = true;
+                }
+            };
+            iconRow.Children.Add(recBtn);
+        }
         iconSection.Children.Add(iconRow);
+        return iconSection;
+    }
+
+    private async void AddAction_Click(object sender, RoutedEventArgs e)
+    {
+        await ShowActionEditorDialogAsync(null);
+    }
+
+    private async Task ShowActionEditorDialogAsync(CustomActionItem? existing)
+    {
+        bool isEdit = existing != null;
+        string selectedGlyph = existing?.Glyph ?? "\uE735";
+        string selectedDarkPath = existing?.IconDarkPath ?? "";
+        string selectedLightPath = existing?.IconLightPath ?? "";
+
+        var dlgNoticeBar = new InfoBar
+        {
+            IsOpen = false,
+            Severity = InfoBarSeverity.Informational,
+            IsClosable = true
+        };
+
+        bool updatingTitleAuto = false;
+        string savedUserTitle = existing?.Title ?? "";
+
+        var titleBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_name"),
+            PlaceholderText = Loc.T("ca_dlg_name_ph"),
+            Text = savedUserTitle
+        };
+        titleBox.TextChanged += (_, _) =>
+        {
+            if (!updatingTitleAuto && titleBox.IsEnabled) savedUserTitle = titleBox.Text;
+        };
 
         var placementCombo = new ComboBox { Header = Loc.T("ca_dlg_place"), HorizontalAlignment = HorizontalAlignment.Stretch };
         placementCombo.Items.Add(Loc.T("ca_place_tile"));
         placementCombo.Items.Add(Loc.T("ca_place_footer"));
-        placementCombo.SelectedIndex = existing?.Placement == "footer" ? 1 : 0;
+        placementCombo.SelectedIndex = existing?.Placement == "footer" && string.IsNullOrEmpty(existing?.FolderId) ? 1 : 0;
 
-        var typeCombo = new ComboBox { Header = Loc.T("ca_dlg_type"), HorizontalAlignment = HorizontalAlignment.Stretch };
-        typeCombo.Items.Add(Loc.T("ca_dlg_type_exe"));
-        typeCombo.Items.Add(Loc.T("ca_dlg_type_uri"));
-        typeCombo.Items.Add(Loc.T("ca_dlg_type_builtin"));
-        typeCombo.Items.Add(Loc.T("ca_dlg_type_cmd"));
-        typeCombo.SelectedIndex = existing?.ActionType switch
+        Action? refreshIconPreview = null;
+        UIElement? iconSectionRef = null;
+
+        var actionFields = BuildActionEditorFields(
+            initialActionType: existing?.ActionType ?? "exe",
+            initialTarget: existing?.Target ?? "",
+            initialWebhookMethod: existing?.WebhookMethod ?? "POST",
+            initialWebhookHeaders: existing?.WebhookHeaders ?? "",
+            initialWebhookBody: existing?.WebhookBody ?? "",
+            initialMonitorSpeed: existing?.MonitorSpeed ?? "medium",
+            initialRunAsAdmin: existing?.RunAsAdmin ?? false,
+            initialCloseBeforeExecute: existing?.CloseBeforeExecute ?? true,
+            onActionSelectionChanged: (selType, biDef) =>
+            {
+                bool lockTitle = selType == "builtin" && biDef != null && (biDef.IsStateful || biDef.IsMonitor);
+                bool lockIcon = selType == "builtin" && biDef != null;
+
+                updatingTitleAuto = true;
+                if (lockTitle && biDef != null)
+                {
+                    titleBox.Text = Loc.T(biDef.LocKey);
+                    titleBox.IsEnabled = false;
+                }
+                else
+                {
+                    if (!titleBox.IsEnabled) titleBox.Text = savedUserTitle;
+                    titleBox.IsEnabled = true;
+                }
+                updatingTitleAuto = false;
+
+                if (lockIcon && biDef != null)
+                {
+                    selectedGlyph = biDef.DefaultGlyph;
+                    selectedDarkPath = "";
+                    selectedLightPath = "";
+                    refreshIconPreview?.Invoke();
+                }
+                if (iconSectionRef is Control ic) ic.IsEnabled = !lockIcon;
+                else if (iconSectionRef is Panel ip)
+                {
+                    foreach (var child in ip.Children)
+                    {
+                        if (child is Panel row)
+                        {
+                            foreach (var rc in row.Children)
+                                if (rc is Control c) c.IsEnabled = !lockIcon;
+                        }
+                    }
+                }
+            });
+
+        var iconSection = BuildIconPickerSection(
+            dlgNoticeBar,
+            () => (selectedGlyph, selectedDarkPath, selectedLightPath),
+            (g, dp, lp) => { selectedGlyph = g; selectedDarkPath = dp; selectedLightPath = lp; },
+            ref refreshIconPreview,
+            () => ResolveRecommendedIconAsync(actionFields.GetActionType(), actionFields.GetTarget()));
+        iconSectionRef = iconSection;
+
+        if (actionFields.GetActionType() == "builtin" && iconSection is Panel initIp)
         {
-            "exe" => 0,
-            "uri" => 1,
-            "builtin" => 2,
-            "command" => 3,
-            _ => 0
+            var initBi = FindBuiltinDef(actionFields.GetTarget());
+            if (initBi != null)
+            {
+                selectedGlyph = initBi.DefaultGlyph;
+                selectedDarkPath = "";
+                selectedLightPath = "";
+                refreshIconPreview?.Invoke();
+            }
+            foreach (var child in initIp.Children)
+            {
+                if (child is Panel row)
+                {
+                    foreach (var rc in row.Children)
+                        if (rc is Control c) c.IsEnabled = false;
+                }
+            }
+        }
+
+        var folders = App.Config.Current.CustomActions
+            .Where(a => string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var folderCombo = new ComboBox
+        {
+            Header = Loc.T("ca_dlg_parent_folder"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        folderCombo.Items.Add(new ComboBoxItem { Content = Loc.T("ca_dlg_parent_none"), Tag = "" });
+        int selFolderIdx = 0;
+        for (int i = 0; i < folders.Count; i++)
+        {
+            folderCombo.Items.Add(new ComboBoxItem { Content = folders[i].Title, Tag = folders[i].Id });
+            if (existing != null && string.Equals(existing.FolderId, folders[i].Id, StringComparison.OrdinalIgnoreCase))
+            {
+                selFolderIdx = i + 1;
+            }
+        }
+        folderCombo.SelectedIndex = selFolderIdx;
+        folderCombo.IsEnabled = placementCombo.SelectedIndex == 0;
+
+        placementCombo.SelectionChanged += (_, _) =>
+        {
+            bool isFooterSel = placementCombo.SelectedIndex == 1;
+            if (isFooterSel)
+            {
+                folderCombo.SelectedIndex = 0;
+                folderCombo.IsEnabled = false;
+            }
+            else
+            {
+                folderCombo.IsEnabled = true;
+            }
         };
 
-        var targetBox = new TextBox
-        {
-            Header = Loc.T("ca_dlg_target"),
-            PlaceholderText = Loc.T("ca_dlg_target_ph"),
-            Text = existing?.Target ?? "calc.exe"
-        };
-
-        var runAsAdminCheck = new CheckBox
-        {
-            Content = Loc.T("ca_run_as_admin"),
-            IsChecked = existing?.RunAsAdmin ?? false
-        };
-
-        var closeCheck = new CheckBox
-        {
-            Content = Loc.T("ca_close_first"),
-            IsChecked = existing?.CloseBeforeExecute ?? false
-        };
-
-        var panel = new StackPanel { Spacing = 12, MinWidth = 320, MaxWidth = 440 };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 440, MaxWidth = 520, Padding = new Thickness(0, 0, 12, 0) };
         panel.Children.Add(dlgNoticeBar);
         panel.Children.Add(titleBox);
         panel.Children.Add(iconSection);
         panel.Children.Add(placementCombo);
-        panel.Children.Add(typeCombo);
-        panel.Children.Add(targetBox);
-        panel.Children.Add(runAsAdminCheck);
-        panel.Children.Add(closeCheck);
+        panel.Children.Add(actionFields.Container);
+        panel.Children.Add(folderCombo);
 
+        double maxDialogH = Math.Max(320, (XamlRoot?.Size.Height ?? 680) - 40);
+        double maxContentH = Math.Max(180, maxDialogH - 180);
         var dialog = new ContentDialog
         {
             Title = isEdit ? Loc.T("ca_dlg_edit_title") : Loc.T("ca_dlg_title"),
             Content = new ScrollViewer
             {
                 Content = panel,
+                MaxHeight = maxContentH,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             },
@@ -522,11 +1797,14 @@ public sealed partial class CustomActionsPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
+        dialog.Resources["ContentDialogMaxWidth"] = 600.0;
+        dialog.Resources["ContentDialogMaxHeight"] = maxDialogH;
 
         var result = await dialog.ShowAsync();
         if (result != ContentDialogResult.Primary) return;
 
-        bool isFooter = placementCombo.SelectedIndex == 1;
+        string finalFolderId = (folderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        bool isFooter = string.IsNullOrEmpty(finalFolderId) && placementCombo.SelectedIndex == 1;
         bool willBeEnabled = existing?.Enabled ?? true;
         if (isFooter && willBeEnabled && CountEnabledFooterButtons(existing) >= MaxFooterButtons)
         {
@@ -534,19 +1812,30 @@ public sealed partial class CustomActionsPage : Page
             return;
         }
 
-        string actionType = typeCombo.SelectedIndex switch
+        string actionType = actionFields.GetActionType();
+        string finalTarget = actionFields.GetTarget();
+        string finalTitle;
+        if (actionType == "builtin")
         {
-            0 => "exe",
-            1 => "uri",
-            2 => "builtin",
-            _ => "command"
-        };
-
-        string finalTitle = string.IsNullOrWhiteSpace(titleBox.Text) ? Loc.T("ca_dlg_custom_def") : titleBox.Text.Trim();
-        string finalTarget = targetBox.Text.Trim();
+            var biDef = FindBuiltinDef(finalTarget);
+            if (biDef != null && (biDef.IsStateful || biDef.IsMonitor || string.IsNullOrWhiteSpace(titleBox.Text)))
+                finalTitle = Loc.T(biDef.LocKey);
+            else
+                finalTitle = titleBox.Text.Trim();
+        }
+        else
+        {
+            finalTitle = string.IsNullOrWhiteSpace(titleBox.Text)
+                ? (!string.IsNullOrWhiteSpace(finalTarget) ? finalTarget : Loc.T("ca_dlg_custom_def"))
+                : titleBox.Text.Trim();
+        }
+        string finalWhMethod = actionFields.GetWebhookMethod();
+        string finalWhHeaders = actionFields.GetWebhookHeaders();
+        string finalWhBody = actionFields.GetWebhookBody();
+        string finalMonitorSpeed = actionFields.GetMonitorSpeed();
         string finalPlacement = isFooter ? "footer" : "tile";
-        bool finalRunAsAdmin = runAsAdminCheck.IsChecked == true;
-        bool finalClose = closeCheck.IsChecked == true;
+        bool finalRunAsAdmin = actionFields.GetRunAsAdmin();
+        bool finalClose = actionFields.GetCloseBeforeExecute();
 
         if (existing != null)
         {
@@ -556,7 +1845,12 @@ public sealed partial class CustomActionsPage : Page
             existing.IconLightPath = selectedLightPath;
             existing.ActionType = actionType;
             existing.Target = finalTarget;
+            existing.WebhookMethod = finalWhMethod;
+            existing.WebhookHeaders = finalWhHeaders;
+            existing.WebhookBody = finalWhBody;
+            existing.MonitorSpeed = finalMonitorSpeed;
             existing.Placement = finalPlacement;
+            existing.FolderId = finalFolderId;
             existing.RunAsAdmin = finalRunAsAdmin;
             existing.CloseBeforeExecute = finalClose;
         }
@@ -571,7 +1865,12 @@ public sealed partial class CustomActionsPage : Page
                 IconLightPath = selectedLightPath,
                 ActionType = actionType,
                 Target = finalTarget,
+                WebhookMethod = finalWhMethod,
+                WebhookHeaders = finalWhHeaders,
+                WebhookBody = finalWhBody,
+                MonitorSpeed = finalMonitorSpeed,
                 Placement = finalPlacement,
+                FolderId = finalFolderId,
                 RunAsAdmin = finalRunAsAdmin,
                 CloseBeforeExecute = finalClose,
                 Enabled = true

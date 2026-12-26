@@ -1,11 +1,23 @@
 using System.Globalization;
+using WinControlBar.App.Models;
 
 namespace WinControlBar.App.Services;
 
 public static class Loc
 {
-    public const string ZhCn = "zh-CN";
     public const string EnUs = "en-US";
+    public const string EsEs = "es-ES";
+    public const string DeDe = "de-DE";
+    public const string FrFr = "fr-FR";
+    public const string RuRu = "ru-RU";
+    public const string ZhCn = "zh-CN";
+    public const string ZhTw = "zh-TW";
+    public const string JaJp = "ja-JP";
+    public const string KoKr = "ko-KR";
+
+    private const string EditionRange = "24H2-26H2";
+    private const string ShellProcName = "ShellHost";
+    private const string EditionVer = "11.26300.2612.2727";
 
     private static string _lang = DetectDefaultLanguage();
     public static string CurrentLanguage => _lang;
@@ -16,20 +28,50 @@ public static class Loc
     public static string DetectDefaultLanguage()
     {
         var name = CultureInfo.CurrentUICulture.Name;
-        return name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? ZhCn : EnUs;
+        if (name.StartsWith("zh-TW", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("zh-HK", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("zh-MO", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase))
+            return ZhTw;
+        if (name.StartsWith("zh", StringComparison.OrdinalIgnoreCase)) return ZhCn;
+        if (name.StartsWith("es", StringComparison.OrdinalIgnoreCase)) return EsEs;
+        if (name.StartsWith("de", StringComparison.OrdinalIgnoreCase)) return DeDe;
+        if (name.StartsWith("fr", StringComparison.OrdinalIgnoreCase)) return FrFr;
+        if (name.StartsWith("ru", StringComparison.OrdinalIgnoreCase)) return RuRu;
+        if (name.StartsWith("ja", StringComparison.OrdinalIgnoreCase)) return JaJp;
+        if (name.StartsWith("ko", StringComparison.OrdinalIgnoreCase)) return KoKr;
+        return EnUs;
+    }
+
+    private static string? NormalizeLang(string? lang)
+    {
+        if (string.IsNullOrWhiteSpace(lang)) return null;
+        if (string.Equals(lang, EnUs, StringComparison.OrdinalIgnoreCase)) return EnUs;
+        if (string.Equals(lang, EsEs, StringComparison.OrdinalIgnoreCase)) return EsEs;
+        if (string.Equals(lang, DeDe, StringComparison.OrdinalIgnoreCase)) return DeDe;
+        if (string.Equals(lang, FrFr, StringComparison.OrdinalIgnoreCase)) return FrFr;
+        if (string.Equals(lang, RuRu, StringComparison.OrdinalIgnoreCase)) return RuRu;
+        if (string.Equals(lang, ZhCn, StringComparison.OrdinalIgnoreCase)) return ZhCn;
+        if (string.Equals(lang, ZhTw, StringComparison.OrdinalIgnoreCase)) return ZhTw;
+        if (string.Equals(lang, JaJp, StringComparison.OrdinalIgnoreCase)) return JaJp;
+        if (string.Equals(lang, KoKr, StringComparison.OrdinalIgnoreCase)) return KoKr;
+        return null;
     }
 
     public static void SetLanguage(string? lang, bool raiseEvent = true)
     {
-        string normalized = string.Equals(lang, EnUs, StringComparison.OrdinalIgnoreCase) ? EnUs
-                          : string.Equals(lang, ZhCn, StringComparison.OrdinalIgnoreCase) ? ZhCn
-                          : DetectDefaultLanguage();
+        string normalized = NormalizeLang(lang) ?? DetectDefaultLanguage();
         if (_lang == normalized && raiseEvent) return;
         _lang = normalized;
         if (raiseEvent) LanguageChanged?.Invoke();
     }
 
-    public static string T(string key) => IsZh ? GetZh(key) : GetEn(key);
+    public static string T(string key)
+    {
+        if (string.Equals(_lang, ZhCn, StringComparison.OrdinalIgnoreCase)) return GetZh(key);
+        if (string.Equals(_lang, EnUs, StringComparison.OrdinalIgnoreCase)) return GetEn(key);
+        return LocExtra.Lookup(_lang, key, EditionRange, ShellProcName, EditionVer) ?? GetEn(key);
+    }
 
     private static string GetZh(string k) => k switch
     {
@@ -69,6 +111,8 @@ public static class Loc
         "ov_detach_hook" => "退出接管",
         "ov_preview_title" => "实时布局与拖拽排序",
         "ov_preview_desc" => "使用接管后不支持在快速设置中拖动图标，但你可以在此处进行设置。",
+        "ov_preview_legend" => "高亮卡片为系统自带图标，点击文件夹可进入二级页面拖拽排序。",
+        "ov_folder_empty" => "此文件夹内暂无已启用的按钮",
 
         "upd_title" => "检查更新",
         "upd_check_btn" => "检查更新",
@@ -117,6 +161,24 @@ public static class Loc
         "ca_title" => "自定义按钮",
         "ca_desc" => "添加或管理截屏、锁屏、熄屏、任意程序快捷入口；调整顺序请回到「总览与预览」主页拖动。",
         "ca_add" => "添加按钮",
+        "ca_add_folder" => "添加文件夹",
+        "ca_folder_sub_fmt" => "文件夹 · {0} 个子按钮",
+        "ca_folder_empty_hint" => "暂无归属此文件夹的按钮，可在按钮编辑中指定「归属文件夹」",
+        "ca_dlg_folder_add_title" => "添加文件夹",
+        "ca_dlg_folder_edit_title" => "编辑文件夹",
+        "ca_dlg_folder_name" => "文件夹名称",
+        "ca_dlg_folder_name_ph" => "例如：常用工具、电源管理",
+        "ca_dlg_folder_name_def" => "新建文件夹",
+        "ca_dlg_folder_enable_act" => "启用功能",
+        "ca_dlg_folder_enable_act_desc" => "开启后左侧直接运行动作，右侧箭头展开文件夹",
+        "ca_dlg_folder_act_name" => "功能名称",
+        "ca_dlg_parent_folder" => "归属文件夹",
+        "ca_dlg_parent_none" => "无",
+        "ca_del_folder_title" => "删除文件夹",
+        "ca_del_folder_body_fmt" => "文件夹「{0}」中包含 {1} 个子按钮，请选择删除方式：",
+        "ca_del_folder_empty_body_fmt" => "确定要删除空文件夹「{0}」吗？",
+        "ca_del_folder_with_children" => "删除所属按钮",
+        "ca_del_folder_ungroup" => "解散文件夹",
         "ca_place_tile" => "卡片区",
         "ca_place_footer" => "底部栏",
         "ca_run_as_admin" => "以管理员身份运行",
@@ -133,6 +195,7 @@ public static class Loc
         "ca_dlg_name_def" => "计算器",
         "ca_dlg_icon" => "图标",
         "ca_icon_pick" => "选择图标",
+        "ca_icon_recommended" => "使用推荐图标",
         "ca_icon_custom" => "自定义图标...",
         "ca_icon_cropped_title" => "已自动裁切为正方形",
         "ca_icon_cropped_msg" => "所选图片非正方形，已自动居中裁切为正方形，并生成适配深浅色的黑白图标资源。",
@@ -143,9 +206,57 @@ public static class Loc
         "ca_dlg_type_uri" => "系统协议 URI",
         "ca_dlg_type_builtin" => "内置动作",
         "ca_dlg_type_cmd" => "命令行",
+        "ca_dlg_type_hotkey" => "快捷键",
+        "ca_dlg_type_webhook" => "Webhook",
+        "ca_dlg_hotkey_record" => "录入快捷键",
+        "ca_dlg_hotkey_empty" => "未设置",
+        "ca_dlg_hotkey_press" => "请按下快捷键...",
+        "ca_dlg_hotkey_hint" => "连续按两次 Esc 清空输入（最多 4 个按键）",
+        "ca_dlg_hotkey_clear" => "清空",
+        "ca_dlg_hotkey_close" => "关闭",
+        "ca_dlg_browse" => "浏览...",
         "ca_dlg_target" => "目标参数",
         "ca_dlg_target_ph" => "calc.exe / ms-screenclip: / lock",
+        "ca_dlg_target_exe_ph" => "例如：calc.exe 或程序完整路径",
+        "ca_dlg_target_cmd_ph" => "例如：shutdown /s /t 0 或 curl ...",
+        "ca_dlg_target_uri_ph" => "例如：ms-settings:display 或 https://...",
+        "ca_dlg_webhook_method" => "请求方式",
+        "ca_dlg_webhook_url" => "Webhook URL",
+        "ca_dlg_webhook_url_ph" => "https://example.com/api/webhook",
+        "ca_dlg_webhook_headers" => "请求头（可选，每行一项 Key: Value）",
+        "ca_dlg_webhook_headers_ph" => "Authorization: Bearer your_token",
+        "ca_dlg_webhook_body" => "请求体（可选，JSON 或文本）",
+        "ca_dlg_webhook_body_ph" => "{\"action\": \"toggle\"}",
+        "ca_dlg_builtin_select" => "内置动作",
+        "ca_dlg_monitor_speed" => "更新速度",
+        "ca_speed_slow" => "慢",
+        "ca_speed_medium" => "中",
+        "ca_speed_fast" => "快",
+        "ca_bi_screenshot" => "截图",
+        "ca_bi_screen_record" => "屏幕录制",
+        "ca_bi_lock" => "锁定屏幕",
+        "ca_bi_screenoff" => "关闭显示器",
+        "ca_bi_taskmgr" => "任务管理器",
+        "ca_bi_settings_display" => "显示设置",
+        "ca_bi_settings_sound" => "声音设置",
+        "ca_bi_keep_awake" => "保持亮屏",
+        "ca_bi_mute_mic" => "麦克风控制",
+        "ca_bi_system_proxy" => "系统代理",
+        "ca_bi_monitor_cpu" => "CPU 占用",
+        "ca_bi_monitor_gpu" => "GPU 占用",
+        "ca_bi_monitor_ram" => "RAM 占用",
+        "ca_bi_sleep" => "睡眠",
+        "ca_bi_hibernate" => "休眠",
+        "ca_bi_restart_explorer" => "重启资源管理器",
+        "ca_bi_empty_recycle_bin" => "清空回收站",
+        "ca_bi_clipboard_history" => "剪贴板历史 (Win+V)",
         "ca_dlg_custom_def" => "自定义",
+        "def_snip_full" => "全屏截图",
+        "def_snip_rect" => "矩形截图",
+        "def_snip_win" => "窗口截图",
+        "def_snip_free" => "自由截图",
+        "def_calc" => "计算器",
+        "def_screenoff" => "息屏",
         "ca_dlg_add" => "添加",
         "ca_dlg_save" => "保存",
         "ca_dlg_cancel" => "取消",
@@ -180,7 +291,7 @@ public static class Loc
         "st_reset_cfg" => "重置为默认配置",
         "st_exit" => "退出程序",
         "st_about_title" => "关于 WinControlBar",
-        "st_about_ver" => "版本 11.26300.2612.2606 · 适用于 Windows 11 24H2-26H2",
+        "st_about_ver" => "版本 11.26300.2612.2727 · 适用于 Windows 11 24H2-26H2",
         "st_license_sub" => "GNU 通用公共许可证第 3 版",
         "st_license_body" => "本软件为自由软件，您可以在自由软件基金会发布的 GNU 通用公共许可证第 3 版（GPL-3.0）或任何更高版本的条款下重新分发和/或修改它。",
         "st_copyright_title" => "版权",
@@ -226,6 +337,8 @@ public static class Loc
         "ov_detach_hook" => "Detach Takeover",
         "ov_preview_title" => "Live Layout & Reorder",
         "ov_preview_desc" => "Drag-to-reorder is disabled in Quick Settings while active, but you can reorder here.",
+        "ov_preview_legend" => "Highlighted tiles are built-in system tiles. Click a folder to open its subpage and reorder.",
+        "ov_folder_empty" => "No enabled buttons in this folder",
 
         "upd_title" => "Check for Updates",
         "upd_check_btn" => "Check Now",
@@ -274,6 +387,24 @@ public static class Loc
         "ca_title" => "Custom Buttons",
         "ca_desc" => "Add or manage quick buttons such as Screenshot, Lock, Screen Off, or any app. Reorder them on the Overview page.",
         "ca_add" => "Add Button",
+        "ca_add_folder" => "Add Folder",
+        "ca_folder_sub_fmt" => "Folder · {0} item(s)",
+        "ca_folder_empty_hint" => "No buttons in this folder yet. Assign a folder when editing a button.",
+        "ca_dlg_folder_add_title" => "Add Folder",
+        "ca_dlg_folder_edit_title" => "Edit Folder",
+        "ca_dlg_folder_name" => "Folder Name",
+        "ca_dlg_folder_name_ph" => "e.g. Tools, Power",
+        "ca_dlg_folder_name_def" => "New Folder",
+        "ca_dlg_folder_enable_act" => "Enable Action",
+        "ca_dlg_folder_enable_act_desc" => "When enabled, left side runs the action and right chevron opens the folder",
+        "ca_dlg_folder_act_name" => "Action Name",
+        "ca_dlg_parent_folder" => "Folder",
+        "ca_dlg_parent_none" => "None",
+        "ca_del_folder_title" => "Delete Folder",
+        "ca_del_folder_body_fmt" => "Folder \"{0}\" contains {1} button(s). How would you like to proceed?",
+        "ca_del_folder_empty_body_fmt" => "Delete empty folder \"{0}\"?",
+        "ca_del_folder_with_children" => "Delete with Buttons",
+        "ca_del_folder_ungroup" => "Ungroup Folder",
         "ca_place_tile" => "Tile Grid",
         "ca_place_footer" => "Footer",
         "ca_run_as_admin" => "Run as administrator",
@@ -290,6 +421,7 @@ public static class Loc
         "ca_dlg_name_def" => "Calculator",
         "ca_dlg_icon" => "Icon",
         "ca_icon_pick" => "Choose Icon",
+        "ca_icon_recommended" => "Use Recommended",
         "ca_icon_custom" => "Custom Icon...",
         "ca_icon_cropped_title" => "Auto-cropped to square",
         "ca_icon_cropped_msg" => "The selected image was not square. It has been center-cropped and converted to dark/light monochrome icons.",
@@ -300,10 +432,59 @@ public static class Loc
         "ca_dlg_type_uri" => "Protocol URI",
         "ca_dlg_type_builtin" => "Built-in Action",
         "ca_dlg_type_cmd" => "Command Line",
+        "ca_dlg_type_hotkey" => "Shortcut",
+        "ca_dlg_type_webhook" => "Webhook",
+        "ca_dlg_hotkey_record" => "Record Shortcut",
+        "ca_dlg_hotkey_empty" => "Not set",
+        "ca_dlg_hotkey_press" => "Press shortcut keys...",
+        "ca_dlg_hotkey_hint" => "Press Esc twice to clear (up to 4 keys)",
+        "ca_dlg_hotkey_clear" => "Clear",
+        "ca_dlg_hotkey_close" => "Close",
+        "ca_dlg_browse" => "Browse...",
         "ca_dlg_target" => "Target",
         "ca_dlg_target_ph" => "calc.exe / ms-screenclip: / lock",
+        "ca_dlg_target_exe_ph" => "e.g. calc.exe or full file path",
+        "ca_dlg_target_cmd_ph" => "e.g. shutdown /s /t 0 or curl ...",
+        "ca_dlg_target_uri_ph" => "e.g. ms-settings:display or https://...",
+        "ca_dlg_webhook_method" => "HTTP Method",
+        "ca_dlg_webhook_url" => "Webhook URL",
+        "ca_dlg_webhook_url_ph" => "https://example.com/api/webhook",
+        "ca_dlg_webhook_headers" => "Headers (optional, one Key: Value per line)",
+        "ca_dlg_webhook_headers_ph" => "Authorization: Bearer your_token",
+        "ca_dlg_webhook_body" => "Body (optional, JSON or text)",
+        "ca_dlg_webhook_body_ph" => "{\"action\": \"toggle\"}",
+        "ca_dlg_builtin_select" => "Built-in Action",
+        "ca_dlg_monitor_speed" => "Refresh Speed",
+        "ca_speed_slow" => "Slow",
+        "ca_speed_medium" => "Medium",
+        "ca_speed_fast" => "Fast",
+        "ca_bi_screenshot" => "Screenshot",
+        "ca_bi_screen_record" => "Screen Recording",
+        "ca_bi_lock" => "Lock Screen",
+        "ca_bi_screenoff" => "Turn Off Display",
+        "ca_bi_taskmgr" => "Task Manager",
+        "ca_bi_settings_display" => "Display Settings",
+        "ca_bi_settings_sound" => "Sound Settings",
+        "ca_bi_keep_awake" => "Keep Awake",
+        "ca_bi_mute_mic" => "Microphone Control",
+        "ca_bi_system_proxy" => "System Proxy",
+        "ca_bi_monitor_cpu" => "CPU Usage",
+        "ca_bi_monitor_gpu" => "GPU Usage",
+        "ca_bi_monitor_ram" => "RAM Usage",
+        "ca_bi_sleep" => "Sleep",
+        "ca_bi_hibernate" => "Hibernate",
+        "ca_bi_restart_explorer" => "Restart Explorer",
+        "ca_bi_empty_recycle_bin" => "Empty Recycle Bin",
+        "ca_bi_clipboard_history" => "Clipboard History (Win+V)",
         "ca_dlg_custom_def" => "Custom",
+        "def_snip_full" => "Fullscreen Snip",
+        "def_snip_rect" => "Rectangle Snip",
+        "def_snip_win" => "Window Snip",
+        "def_snip_free" => "Freeform Snip",
+        "def_calc" => "Calculator",
+        "def_screenoff" => "Screen Off",
         "ca_dlg_add" => "Add",
+        "ca_dlg_save" => "Save",
         "ca_dlg_cancel" => "Cancel",
         "ca_icon_0" => "Screenshot / Camera",
         "ca_icon_1" => "Lock Screen",
@@ -336,7 +517,7 @@ public static class Loc
         "st_reset_cfg" => "Reset Defaults",
         "st_exit" => "Exit",
         "st_about_title" => "About WinControlBar",
-        "st_about_ver" => "Version 11.26300.2612.2606 · For Windows 11 24H2–26H2",
+        "st_about_ver" => "Version 11.26300.2612.2727 · For Windows 11 24H2–26H2",
         "st_license_sub" => "GNU General Public License v3.0",
         "st_license_body" => "This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.",
         "st_copyright_title" => "Copyright",
@@ -344,39 +525,76 @@ public static class Loc
         _ => k
     };
 
-    public static string TileTitle(string id, string fallback) => IsZh ? fallback : id switch
+    public static string ResolveActionDisplayTitle(CustomActionItem act)
     {
-        "Microsoft.QuickAction.WiFi" => "Wi-Fi",
-        "Microsoft.QuickAction.Bluetooth" => "Bluetooth",
-        "Microsoft.QuickAction.AirplaneMode" => "Airplane mode",
-        "Microsoft.QuickAction.MobileHotspot" => "Mobile hotspot",
-        "Microsoft.QuickAction.PowerBattery" => "Battery saver / Power",
-        "Microsoft.QuickAction.BlueLightReduction" => "Night light",
-        "Microsoft.QuickAction.Accessibility" => "Accessibility",
-        "Microsoft.QuickAction.LiveCaptions" => "Live captions",
-        "Microsoft.QuickAction.ProjectL2" => "Project",
-        "Microsoft.QuickAction.Cast" => "Cast",
-        "Microsoft.QuickAction.NearShare" => "Nearby sharing",
-        "Microsoft.QuickAction.RotationLock" => "Rotation lock",
-        "Microsoft.QuickAction.Vpn" => "VPN",
-        _ => fallback
-    };
+        if (string.Equals(act.ActionType, "builtin", StringComparison.OrdinalIgnoreCase))
+        {
+            string? key = act.Target.ToLowerInvariant() switch
+            {
+                "mute_mic" => "ca_bi_mute_mic",
+                "keep_awake" => "ca_bi_keep_awake",
+                "system_proxy" => "ca_bi_system_proxy",
+                "monitor_cpu" => "ca_bi_monitor_cpu",
+                "monitor_gpu" => "ca_bi_monitor_gpu",
+                "monitor_ram" => "ca_bi_monitor_ram",
+                _ => null
+            };
+            if (key != null) return T(key);
+        }
+        return act.Title;
+    }
 
-    public static string TileDesc(string id, string fallback) => IsZh ? fallback : id switch
+    public static string TileTitle(string id, string fallback)
     {
-        "Microsoft.QuickAction.WiFi" => "Wireless network connections",
-        "Microsoft.QuickAction.Bluetooth" => "Bluetooth toggle and device list",
-        "Microsoft.QuickAction.AirplaneMode" => "Master wireless toggle (rarely used on desktops)",
-        "Microsoft.QuickAction.MobileHotspot" => "Share current internet connection",
-        "Microsoft.QuickAction.PowerBattery" => "Power and battery modes",
-        "Microsoft.QuickAction.BlueLightReduction" => "Eye-comfort color temperature",
-        "Microsoft.QuickAction.Accessibility" => "Magnifier, Narrator and accessibility options",
-        "Microsoft.QuickAction.LiveCaptions" => "Real-time captions for system audio",
-        "Microsoft.QuickAction.ProjectL2" => "Duplicate or extend displays",
-        "Microsoft.QuickAction.Cast" => "Wirelessly cast to external displays",
-        "Microsoft.QuickAction.NearShare" => "Share files over local network",
-        "Microsoft.QuickAction.RotationLock" => "Lock screen orientation on tablets/2-in-1s",
-        "Microsoft.QuickAction.Vpn" => "Quick access to system VPN",
-        _ => fallback
-    };
+        if (IsZh) return fallback;
+        if (!string.Equals(_lang, EnUs, StringComparison.OrdinalIgnoreCase))
+        {
+            var extra = LocExtra.TileTitle(_lang, id);
+            if (extra != null) return extra;
+        }
+        return id switch
+        {
+            "Microsoft.QuickAction.WiFi" => "Wi-Fi",
+            "Microsoft.QuickAction.Bluetooth" => "Bluetooth",
+            "Microsoft.QuickAction.AirplaneMode" => "Airplane mode",
+            "Microsoft.QuickAction.MobileHotspot" => "Mobile hotspot",
+            "Microsoft.QuickAction.PowerBattery" => "Battery saver / Power",
+            "Microsoft.QuickAction.BlueLightReduction" => "Night light",
+            "Microsoft.QuickAction.Accessibility" => "Accessibility",
+            "Microsoft.QuickAction.LiveCaptions" => "Live captions",
+            "Microsoft.QuickAction.ProjectL2" => "Project",
+            "Microsoft.QuickAction.Cast" => "Cast",
+            "Microsoft.QuickAction.NearShare" => "Nearby sharing",
+            "Microsoft.QuickAction.RotationLock" => "Rotation lock",
+            "Microsoft.QuickAction.Vpn" => "VPN",
+            _ => fallback
+        };
+    }
+
+    public static string TileDesc(string id, string fallback)
+    {
+        if (IsZh) return fallback;
+        if (!string.Equals(_lang, EnUs, StringComparison.OrdinalIgnoreCase))
+        {
+            var extra = LocExtra.TileDesc(_lang, id);
+            if (extra != null) return extra;
+        }
+        return id switch
+        {
+            "Microsoft.QuickAction.WiFi" => "Wireless network connections",
+            "Microsoft.QuickAction.Bluetooth" => "Bluetooth toggle and device list",
+            "Microsoft.QuickAction.AirplaneMode" => "Master wireless toggle (rarely used on desktops)",
+            "Microsoft.QuickAction.MobileHotspot" => "Share current internet connection",
+            "Microsoft.QuickAction.PowerBattery" => "Power and battery modes",
+            "Microsoft.QuickAction.BlueLightReduction" => "Eye-comfort color temperature",
+            "Microsoft.QuickAction.Accessibility" => "Magnifier, Narrator and accessibility options",
+            "Microsoft.QuickAction.LiveCaptions" => "Real-time captions for system audio",
+            "Microsoft.QuickAction.ProjectL2" => "Duplicate or extend displays",
+            "Microsoft.QuickAction.Cast" => "Wirelessly cast to external displays",
+            "Microsoft.QuickAction.NearShare" => "Share files over local network",
+            "Microsoft.QuickAction.RotationLock" => "Lock screen orientation on tablets/2-in-1s",
+            "Microsoft.QuickAction.Vpn" => "Quick access to system VPN",
+            _ => fallback
+        };
+    }
 }
