@@ -1,0 +1,4 @@
+[
+  { "minBuild": 22000, "maxBuild": 26099, "tag": "21H2" },
+  { "minBuild": 26100, "maxBuild": 26399, "tag": "24H2" }
+]
