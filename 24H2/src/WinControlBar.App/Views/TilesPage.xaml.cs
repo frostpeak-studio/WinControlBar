@@ -60,6 +60,8 @@ public sealed partial class TilesPage : Page
         BrightGammaItem.Content = Loc.T("tl_b_gamma");
         BrightOverlayItem.Content = Loc.T("tl_b_overlay");
         ProbeBtn.Content = Loc.T("tl_probe");
+        TlHideDisabledBrightTitleText.Text = Loc.T("tl_hide_disabled_bright_title");
+        TlHideDisabledBrightDescText.Text = Loc.T("tl_hide_disabled_bright_desc");
         TlListTitleText.Text = Loc.T("tl_list_title");
         TlRescanText.Text = Loc.T("tl_rescan");
     }
@@ -90,6 +92,7 @@ public sealed partial class TilesPage : Page
             }
         }
         if (BrightnessModeCombo.SelectedIndex < 0) BrightnessModeCombo.SelectedIndex = 0;
+        HideDisabledBrightToggle.IsOn = App.Config.Current.HideDisabledBrightnessSliders;
 
         _tiles = App.Config.GetMergedTiles();
         RenderTileList();
@@ -213,6 +216,13 @@ public sealed partial class TilesPage : Page
             App.Config.Current.BrightnessMode = tag;
             App.Config.Save();
         }
+    }
+
+    private void HideDisabledBrightToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        App.Config.Current.HideDisabledBrightnessSliders = HideDisabledBrightToggle.IsOn;
+        App.Config.Save();
     }
 
     private void ProbeBrightness_Click(object sender, RoutedEventArgs e)

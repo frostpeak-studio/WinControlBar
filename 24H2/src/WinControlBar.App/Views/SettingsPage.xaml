@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Page
     x:Class="WinControlBar.App.Views.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -116,7 +116,7 @@
                     BorderThickness="1" CornerRadius="8" Padding="18,14">
                 <StackPanel Spacing="4">
                     <TextBlock x:Name="AboutTitleText" Text="关于 WinControlBar" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBlock x:Name="AboutVerText" Text="版本 11.26300.2612.2503 · 适用于 Windows 11 24H2-26H2"
+                    <TextBlock x:Name="AboutVerText" Text="版本 11.26300.2612.2606 · 适用于 Windows 11 24H2-26H2"
                                FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>

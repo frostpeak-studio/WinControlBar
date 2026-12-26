@@ -22,6 +22,7 @@ public partial class App : Application
 
     public static ConfigService Config { get; private set; } = null!;
     public static HookInjectorService Injector { get; private set; } = null!;
+    public static UpdateService Updater { get; private set; } = null!;
     public static MainWindow? MainWindowInstance { get; private set; }
 
     public App()
@@ -44,6 +45,7 @@ public partial class App : Application
         Config = new ConfigService();
         Loc.SetLanguage(Config.Current.Language, raiseEvent: false);
         Injector = new HookInjectorService(Config);
+        Updater = new UpdateService(Config);
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -53,6 +55,7 @@ public partial class App : Application
 
         MainWindowInstance = new MainWindow(startInBackground);
         Injector.StartWatching();
+        Updater.StartBackgroundCheckIfDue();
 
         if (!startInBackground)
         {

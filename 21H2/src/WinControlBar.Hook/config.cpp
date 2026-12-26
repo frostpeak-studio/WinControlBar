@@ -227,6 +227,8 @@ public:
                 ReadBool(cfg.hidePager);
             } else if (key == L"rememberScrollPosition") {
                 ReadBool(cfg.rememberScrollPosition);
+            } else if (key == L"hideDisabledBrightnessSliders") {
+                ReadBool(cfg.hideDisabledBrightnessSliders);
             } else if (key == L"maxVisibleRows") {
                 ReadInt(cfg.maxVisibleRows);
                 if (cfg.maxVisibleRows < 1) cfg.maxVisibleRows = 1;

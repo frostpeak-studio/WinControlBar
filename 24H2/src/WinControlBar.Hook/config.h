@@ -20,6 +20,7 @@ struct HookConfig {
     bool enabled = true;
     bool hidePager = false;
     bool rememberScrollPosition = false;
+    bool hideDisabledBrightnessSliders = false;
     int maxVisibleRows = 3;
     std::wstring brightnessMode = L"off";
     std::vector<std::wstring> hiddenTileIds;

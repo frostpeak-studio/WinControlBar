@@ -82,6 +82,7 @@ public sealed partial class MainWindow : Window
         _tray.ContextMenuRequested += (x, y) => DispatcherQueue.TryEnqueue(() => _trayMenu.ShowAtCursor(x, y));
 
         App.Injector.NotificationRequested += OnNotificationRequested;
+        App.Updater.NotificationRequested += OnUpdateNotificationRequested;
         Loc.LanguageChanged += OnLanguageChanged;
         NavView.Loaded += (_, _) => ApplyLanguage();
         ApplyLanguage();
@@ -95,7 +96,10 @@ public sealed partial class MainWindow : Window
     }
 
     private void OnNotificationRequested(string title, string body) =>
-        DispatcherQueue.TryEnqueue(() => _tray.ShowNotification(title, body));
+        DispatcherQueue.TryEnqueue(() => _tray.ShowNotification(title, body, isWarning: true));
+
+    private void OnUpdateNotificationRequested(string title, string body) =>
+        DispatcherQueue.TryEnqueue(() => _tray.ShowNotification(title, body, isWarning: false));
 
     private void OnLanguageChanged() =>
         DispatcherQueue.TryEnqueue(ApplyLanguage);
@@ -146,6 +150,7 @@ public sealed partial class MainWindow : Window
     {
         Loc.LanguageChanged -= OnLanguageChanged;
         App.Injector.NotificationRequested -= OnNotificationRequested;
+        App.Updater.NotificationRequested -= OnUpdateNotificationRequested;
         _trayMenu.Cleanup();
         _tray.Dispose();
         App.Injector.Dispose();

@@ -14,6 +14,7 @@ public sealed class TrayIconService : IDisposable
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
     private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_INFO = 0x00000001;
     private const uint NIIF_WARNING = 0x00000002;
     private const uint NIM_ADD = 0x00000000;
     private const uint NIM_MODIFY = 0x00000001;
@@ -141,7 +142,7 @@ public sealed class TrayIconService : IDisposable
         Shell_NotifyIconW(NIM_MODIFY, ref nid);
     }
 
-    public void ShowNotification(string title, string body)
+    public void ShowNotification(string title, string body, bool isWarning = true)
     {
         bool tempAdded = false;
         if (!_added)
@@ -159,7 +160,7 @@ public sealed class TrayIconService : IDisposable
             uFlags = NIF_INFO,
             szInfoTitle = title.Length > 63 ? title[..63] : title,
             szInfo = body.Length > 255 ? body[..255] : body,
-            dwInfoFlags = NIIF_WARNING
+            dwInfoFlags = isWarning ? NIIF_WARNING : NIIF_INFO
         };
         Shell_NotifyIconW(NIM_MODIFY, ref nid);
 

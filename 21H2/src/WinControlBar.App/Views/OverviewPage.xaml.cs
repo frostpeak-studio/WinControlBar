@@ -1,5 +1,5 @@
 using System.Collections.ObjectModel;
-using System.Runtime.InteropServices;
+using System.Diagnostics;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -43,6 +43,7 @@ public sealed partial class OverviewPage : Page
     {
         App.Injector.StatusChanged += OnInjectorStatusChanged;
         App.Config.ConfigChanged += OnConfigChanged;
+        App.Updater.StateChanged += OnUpdateStateChanged;
         Loc.LanguageChanged += OnLanguageChanged;
         UpdateResponsiveLayout(ActualWidth);
         ApplyLanguage();
@@ -53,6 +54,7 @@ public sealed partial class OverviewPage : Page
     {
         App.Injector.StatusChanged -= OnInjectorStatusChanged;
         App.Config.ConfigChanged -= OnConfigChanged;
+        App.Updater.StateChanged -= OnUpdateStateChanged;
         Loc.LanguageChanged -= OnLanguageChanged;
     }
 
@@ -74,40 +76,16 @@ public sealed partial class OverviewPage : Page
         DetachHookBtn.Content = Loc.T("ov_detach_hook");
         OvPreviewTitleText.Text = Loc.T("ov_preview_title");
         OvPreviewDescText.Text = Loc.T("ov_preview_desc");
+        OvUpdateTitleText.Text = Loc.T("upd_title");
+        OvDownloadUpdateText.Text = Loc.T("upd_download_btn");
+        OpenReleaseBtn.Content = Loc.T("upd_release_btn");
         UpdateCompatWarning();
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct OSVERSIONINFOW
-    {
-        public uint dwOSVersionInfoSize;
-        public uint dwMajorVersion;
-        public uint dwMinorVersion;
-        public uint dwBuildNumber;
-        public uint dwPlatformId;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-        public string szCSDVersion;
-    }
-
-    [DllImport("ntdll.dll")]
-    private static extern int RtlGetVersion(ref OSVERSIONINFOW versionInfo);
-
-    private static (uint major, uint build) GetRealWindowsVersion()
-    {
-        var info = new OSVERSIONINFOW { dwOSVersionInfoSize = (uint)Marshal.SizeOf<OSVERSIONINFOW>() };
-        if (RtlGetVersion(ref info) == 0)
-        {
-            return (info.dwMajorVersion, info.dwBuildNumber);
-        }
-        var v = Environment.OSVersion.Version;
-        return ((uint)v.Major, (uint)v.Build);
+        RefreshUpdateUI();
     }
 
     private void UpdateCompatWarning()
     {
-        var (major, build) = GetRealWindowsVersion();
-
-        bool inRange = major == 10 && build >= 22000 && build < 26100;
+        bool inRange = UpdateService.IsCurrentOsSupported();
 
         if (inRange)
         {
@@ -152,6 +130,70 @@ public sealed partial class OverviewPage : Page
     }
 
     private void OnInjectorStatusChanged() => DispatcherQueue.TryEnqueue(RefreshStatus);
+    private void OnUpdateStateChanged() => DispatcherQueue.TryEnqueue(RefreshUpdateUI);
+
+    private void RefreshUpdateUI()
+    {
+        var res = App.Updater.LastResult;
+        bool checking = res.State == UpdateCheckState.Checking;
+        CheckUpdateBtn.IsEnabled = !checking;
+        CheckUpdateBtn.Content = Loc.T(checking ? "upd_checking_btn" : "upd_check_btn");
+
+        bool hasDirectDownload = (res.State == UpdateCheckState.UpdateAvailable || res.State == UpdateCheckState.CrossEditionAvailable)
+                                 && !string.IsNullOrEmpty(res.DownloadUrl);
+        DownloadUpdateBtn.Visibility = hasDirectDownload ? Visibility.Visible : Visibility.Collapsed;
+
+        bool showReleaseBtn = res.State == UpdateCheckState.UpdateAvailable
+                           || res.State == UpdateCheckState.CrossEditionAvailable
+                           || res.State == UpdateCheckState.UnsupportedOs;
+        OpenReleaseBtn.Visibility = showReleaseBtn ? Visibility.Visible : Visibility.Collapsed;
+
+        UpdateStatusText.Text = res.State switch
+        {
+            UpdateCheckState.Checking => Loc.T("upd_checking"),
+            UpdateCheckState.UpToDate => string.Format(Loc.T("upd_uptodate_fmt"), UpdateService.CurrentVersion),
+            UpdateCheckState.UpdateAvailable => string.Format(Loc.T("upd_available_fmt"), res.LatestVersion, res.TargetTag),
+            UpdateCheckState.CrossEditionAvailable => string.IsNullOrEmpty(res.LatestVersion)
+                ? string.Format(Loc.T("upd_cross_no_ver_fmt"), res.TargetTag)
+                : string.Format(Loc.T("upd_cross_fmt"), res.TargetTag, res.LatestVersion),
+            UpdateCheckState.UnsupportedOs => Loc.T("upd_unsupported_os"),
+            UpdateCheckState.Error => string.Format(Loc.T("upd_error_fmt"), res.ErrorMessage),
+            _ => res.CheckedUtc.HasValue
+                ? string.Format(Loc.T("upd_idle_checked_fmt"), UpdateService.CurrentVersion, res.CheckedUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))
+                : string.Format(Loc.T("upd_idle_fmt"), UpdateService.CurrentVersion)
+        };
+    }
+
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        await App.Updater.CheckForUpdatesAsync(notifyIfFound: false);
+    }
+
+    private void DownloadUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        var url = App.Updater.LastResult.DownloadUrl;
+        if (!string.IsNullOrEmpty(url))
+        {
+            OpenUrl(url);
+        }
+    }
+
+    private void OpenRelease_Click(object sender, RoutedEventArgs e)
+    {
+        var url = string.IsNullOrEmpty(App.Updater.LastResult.ReleaseUrl)
+            ? UpdateService.ReleasesPageUrl
+            : App.Updater.LastResult.ReleaseUrl;
+        OpenUrl(url);
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch { }
+    }
     private void OnConfigChanged()
     {
         if (_savingOrder) return;

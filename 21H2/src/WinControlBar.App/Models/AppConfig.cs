@@ -55,6 +55,9 @@ public sealed class AppConfig
     [JsonPropertyName("brightnessMode")]
     public string BrightnessMode { get; set; } = "off";
 
+    [JsonPropertyName("hideDisabledBrightnessSliders")]
+    public bool HideDisabledBrightnessSliders { get; set; } = false;
+
     [JsonPropertyName("tileOrder")]
     public List<string> TileOrder { get; set; } = new();
 
@@ -66,6 +69,9 @@ public sealed class AppConfig
 
     [JsonPropertyName("rememberScrollPosition")]
     public bool RememberScrollPosition { get; set; } = false;
+
+    [JsonPropertyName("lastUpdateCheckUtc")]
+    public string LastUpdateCheckUtc { get; set; } = "";
 
     [JsonPropertyName("hiddenTileIds")]
     public List<string> HiddenTileIds { get; set; } = new()

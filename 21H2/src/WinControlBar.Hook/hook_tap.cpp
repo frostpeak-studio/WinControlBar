@@ -1,4 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
 #include <physicalmonitorenumerationapi.h>
@@ -37,6 +37,7 @@
 #include <winrt/Windows.UI.Xaml.Markup.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
+#include <winrt/Windows.UI.Xaml.Shapes.h>
 
 #include "config.h"
 
@@ -57,6 +58,7 @@ namespace wux  = winrt::Windows::UI::Xaml;
 namespace wuxc = winrt::Windows::UI::Xaml::Controls;
 namespace wuxp = winrt::Windows::UI::Xaml::Controls::Primitives;
 namespace wuxa = winrt::Windows::UI::Xaml::Automation;
+namespace wuxs = winrt::Windows::UI::Xaml::Shapes;
 namespace wuxm = winrt::Windows::UI::Xaml::Media;
 namespace wuc  = winrt::Windows::UI::Core;
 namespace wf   = winrt::Windows::Foundation;
@@ -512,6 +514,8 @@ class WinControlBarHook : public IObjectWithSite, public IVisualTreeServiceCallb
     int m_brightnessInsertedRow = -1;
     std::vector<std::pair<winrt::weak_ref<wux::FrameworkElement>, int>> m_shiftedL1Elements;
     std::vector<std::pair<winrt::weak_ref<wux::FrameworkElement>, int>> m_spannedL1Elements;
+    std::vector<winrt::weak_ref<wux::UIElement>> m_hiddenNativeBrightnessRows;
+    std::vector<std::pair<winrt::weak_ref<wuxc::Slider>, winrt::event_token>> m_trackedNativeBrightSliders;
 
     winrt::weak_ref<wuxc::ScrollViewer> m_trackedScrollViewer;
     winrt::event_token m_viewChangedToken{};
@@ -608,7 +612,7 @@ public:
             CreateDirectoryW(g_dataDir.c_str(), nullptr);
 
             m_myEpoch = s_activeHookEpoch.fetch_add(1) + 1;
-            LogLineW(L"WinControlBar.Hook v11.22631.2612.2503 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
+            LogLineW(L"WinControlBar.Hook v11.22631.2612.2606 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
                      L" epoch=" + std::to_wstring(m_myEpoch));
 
             if (!m_vts || !m_diag) return E_FAIL;
@@ -849,9 +853,25 @@ private:
         m_brightnessInsertedRow = -1;
     }
 
+    void RestoreHiddenNativeBrightnessRowsOnUI() {
+        for (auto& pair : m_trackedNativeBrightSliders) {
+            if (auto s = pair.first.get()) {
+                try { s.IsEnabledChanged(pair.second); } catch (...) {}
+            }
+        }
+        m_trackedNativeBrightSliders.clear();
+        for (auto& w : m_hiddenNativeBrightnessRows) {
+            if (auto ui = w.get()) {
+                try { ui.Visibility(wux::Visibility::Visible); } catch (...) {}
+            }
+        }
+        m_hiddenNativeBrightnessRows.clear();
+    }
+
     void RemoveCustomUIOnUI() {
         UnhookScrollViewer();
         RemoveBrightnessUIOnUI();
+        RestoreHiddenNativeBrightnessRowsOnUI();
         m_overlayTileElements.clear();
         try {
             if (m_customOverlayCanvas && m_customOverlayParent) {
@@ -1713,6 +1733,76 @@ private:
         return nullptr;
     }
 
+    static double EaseCubicBezier(double t, double x1, double y1, double x2, double y2) {
+        if (t <= 0.0) return 0.0;
+        if (t >= 1.0) return 1.0;
+        double u = t;
+        for (int i = 0; i < 6; ++i) {
+            double mt = 1.0 - u;
+            double x = 3.0 * mt * mt * u * x1 + 3.0 * mt * u * u * x2 + u * u * u;
+            double dx = 3.0 * mt * mt * x1 + 6.0 * mt * u * (x2 - x1) + 3.0 * u * u * (1.0 - x2);
+            if (std::abs(dx) < 1e-6) break;
+            u = (std::max)(0.0, (std::min)(1.0, u - (x - t) / dx));
+        }
+        double m = 1.0 - u;
+        return 3.0 * m * m * u * y1 + 3.0 * m * u * u * y2 + u * u * u;
+    }
+
+    static wux::Style CreateFallbackSliderStyle() {
+        try {
+            const wchar_t* xaml =
+                LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                           TargetType="Slider">
+                      <Setter Property="MinWidth" Value="40" />
+                      <Setter Property="MinHeight" Value="32" />
+                      <Setter Property="Background" Value="{ThemeResource SystemControlForegroundBaseMediumLowBrush}" />
+                      <Setter Property="Foreground" Value="{ThemeResource SystemControlForegroundAccentBrush}" />
+                      <Setter Property="Template">
+                        <Setter.Value>
+                          <ControlTemplate TargetType="Slider">
+                            <Grid x:Name="SliderContainer" Background="Transparent" Control.IsTemplateFocusTarget="True">
+                              <Grid x:Name="HorizontalTemplate" MinHeight="32">
+                                <Grid.RowDefinitions>
+                                  <RowDefinition Height="*" />
+                                  <RowDefinition Height="Auto" />
+                                  <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                  <ColumnDefinition Width="Auto" />
+                                  <ColumnDefinition Width="Auto" />
+                                  <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Rectangle x:Name="HorizontalTrackRect" Grid.Row="1" Grid.ColumnSpan="3"
+                                           Height="4" RadiusX="2" RadiusY="2"
+                                           Fill="{TemplateBinding Background}" />
+                                <Rectangle x:Name="HorizontalDecreaseRect" Grid.Row="1" Grid.Column="0"
+                                           Height="4" RadiusX="2" RadiusY="2"
+                                           Fill="{TemplateBinding Foreground}" />
+                                <Thumb x:Name="HorizontalThumb" Grid.Row="0" Grid.RowSpan="3" Grid.Column="1"
+                                       Width="8" Height="24"
+                                       Background="{TemplateBinding Foreground}"
+                                       BorderBrush="#00FFFFFF" BorderThickness="0">
+                                  <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                      <Border Width="8" Height="24" CornerRadius="4"
+                                              Background="{TemplateBinding Background}"
+                                              BorderBrush="#00FFFFFF" BorderThickness="0" />
+                                    </ControlTemplate>
+                                  </Thumb.Template>
+                                </Thumb>
+                              </Grid>
+                            </Grid>
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>)";
+            return wux::Markup::XamlReader::Load(xaml).try_as<wux::Style>();
+        } catch (...) {
+            return nullptr;
+        }
+    }
+
     void BuildBrightnessSliderUI() {
         const std::wstring& mode = m_config.brightnessMode;
         if (mode.empty() || mode == L"off") {
@@ -1735,11 +1825,12 @@ private:
 
         wuxc::Slider nativeSlider = FindNativeSlider(sg);
         wux::Style nativeSliderStyle = nativeSlider ? nativeSlider.Style() : nullptr;
+        wux::Style fallbackStyle = nativeSliderStyle ? nullptr : CreateFallbackSliderStyle();
 
         int initialPct = ReadInitialBrightness(mode);
 
         double volSliderX = 56.0;
-        double volSliderW = 246.0;
+        double volSliderW = (l1.ActualWidth() > 200.0) ? (std::max)(180.0, l1.ActualWidth() - 114.0) : 246.0;
         double volIconX   = 24.0;
         try {
             if (nativeSlider && nativeSlider.ActualWidth() > 50.0) {
@@ -1775,16 +1866,106 @@ private:
         row.Margin(wux::ThicknessHelper::FromLengths(0, 12, 0, -14));
         row.HorizontalAlignment(wux::HorizontalAlignment::Stretch);
 
-        wuxc::FontIcon icon;
-        icon.FontFamily(wuxm::FontFamily(L"Segoe Fluent Icons"));
-        icon.Glyph(L"\uE706");
-        icon.FontSize(16);
-        icon.HorizontalAlignment(wux::HorizontalAlignment::Left);
-        icon.VerticalAlignment(wux::VerticalAlignment::Center);
-        icon.Margin(wux::ThicknessHelper::FromLengths(volIconX, 0, 0, 0));
+        wuxc::Viewbox sunBox;
+        sunBox.Width(18.0);
+        sunBox.Height(18.0);
+        sunBox.Stretch(wuxm::Stretch::Uniform);
+        sunBox.HorizontalAlignment(wux::HorizontalAlignment::Left);
+        sunBox.VerticalAlignment(wux::VerticalAlignment::Center);
+        sunBox.Margin(wux::ThicknessHelper::FromLengths((std::max)(4.0, volIconX - 1.0), 0, 0, 0));
+
+        wuxc::Canvas sunCanvas;
+        sunCanvas.Width(32.0);
+        sunCanvas.Height(32.0);
+        sunCanvas.RenderTransformOrigin({ 0.5f, 0.5f });
+        wuxm::CompositeTransform sunXform;
+        sunCanvas.RenderTransform(sunXform);
+        sunBox.Child(sunCanvas);
+
+        auto resolveSunBrush = [](wux::ElementTheme theme) -> wuxm::Brush {
+            try {
+                if (auto res = wux::Application::Current().Resources().TryLookup(winrt::box_value(L"TextFillColorPrimaryBrush"))) {
+                    if (auto b = res.try_as<wuxm::Brush>()) return b;
+                }
+            } catch (...) {}
+            bool isLight = (theme == wux::ElementTheme::Light);
+            return wuxm::SolidColorBrush(isLight
+                ? winrt::Windows::UI::ColorHelper::FromArgb(255, 24, 24, 24)
+                : winrt::Windows::UI::ColorHelper::FromArgb(255, 255, 255, 255));
+        };
+
+        wuxm::Brush initialBrush = resolveSunBrush(l1.ActualTheme());
+
+        wuxs::Ellipse sunCore;
+        sunCore.Width(14.25);
+        sunCore.Height(14.25);
+        sunCore.StrokeThickness(2.5);
+        sunCore.Stroke(initialBrush);
+        sunCore.Fill(wuxm::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        wuxc::Canvas::SetLeft(sunCore, 16.0 - 7.125);
+        wuxc::Canvas::SetTop(sunCore, 15.875 - 7.125);
+        sunCanvas.Children().Append(sunCore);
+
+        auto rays = std::make_shared<std::vector<wuxs::Line>>();
+        rays->reserve(8);
+        for (int k = 0; k < 8; ++k) {
+            wuxs::Line ray;
+            ray.StrokeThickness(2.2);
+            ray.Stroke(initialBrush);
+            ray.StrokeStartLineCap(wuxm::PenLineCap::Round);
+            ray.StrokeEndLineCap(wuxm::PenLineCap::Round);
+            sunCanvas.Children().Append(ray);
+            rays->push_back(ray);
+        }
+
+        auto updateSunVisual = [sunXform, sunCore, rays](double pct) {
+            constexpr double kPi = 3.14159265358979323846;
+            constexpr double kTrimStartP = 0.333333 / 0.966667;
+            double p = (std::max)(0.0, (std::min)(1.0, pct / 100.0));
+
+            sunXform.Rotation(90.0 + 90.0 * p);
+            double sc = 0.8 + 0.2 * p;
+            sunXform.ScaleX(sc);
+            sunXform.ScaleY(sc);
+
+            double circleT = EaseCubicBezier(p, 0.35, 0.0, 0.65, 1.0);
+            sunCore.StrokeThickness(2.5 + (2.0 - 2.5) * circleT);
+
+            double rayStroke = 2.2 + (2.0 - 2.2) * p;
+            double r0 = 13.125 + 0.781 * p;
+            double trimEnd = (p <= kTrimStartP)
+                ? 0.05
+                : (0.05 + 0.95 * EaseCubicBezier((p - kTrimStartP) / (1.0 - kTrimStartP), 0.35, 0.0, 0.45, 1.0));
+            double r1 = r0 + 1.937 * trimEnd;
+
+            for (int k = 0; k < 8; ++k) {
+                double rad = (k * 45.0) * (kPi / 180.0);
+                double cs = std::cos(rad);
+                double sn = std::sin(rad);
+                auto& line = (*rays)[(size_t)k];
+                line.StrokeThickness(rayStroke);
+                line.X1(16.0 + r0 * cs);
+                line.Y1(16.0 + r0 * sn);
+                line.X2(16.0 + r1 * cs);
+                line.Y2(16.0 + r1 * sn);
+            }
+        };
+        updateSunVisual((double)initialPct);
+
+        row.ActualThemeChanged([sunCore, rays, resolveSunBrush](wux::FrameworkElement const& sender, wf::IInspectable const&) {
+            try {
+                auto b = resolveSunBrush(sender.ActualTheme());
+                sunCore.Stroke(b);
+                for (auto& line : *rays) line.Stroke(b);
+            } catch (...) {}
+        });
 
         wuxc::Slider slider;
-        if (nativeSliderStyle) slider.Style(nativeSliderStyle);
+        if (nativeSliderStyle) {
+            slider.Style(nativeSliderStyle);
+        } else if (fallbackStyle) {
+            slider.Style(fallbackStyle);
+        }
         if (nativeSlider) {
             slider.Padding(nativeSlider.Padding());
             slider.Foreground(nativeSlider.Foreground());
@@ -1798,11 +1979,12 @@ private:
         slider.Margin(wux::ThicknessHelper::FromLengths(volSliderX, 0, 0, 0));
         wuxa::AutomationProperties::SetName(slider, L"亮度");
         std::wstring modeCopy = mode;
-        slider.ValueChanged([modeCopy](wf::IInspectable const&, wuxp::RangeBaseValueChangedEventArgs const& e) {
+        slider.ValueChanged([modeCopy, updateSunVisual](wf::IInspectable const&, wuxp::RangeBaseValueChangedEventArgs const& e) {
+            updateSunVisual(e.NewValue());
             ApplyBrightnessAsync(modeCopy, (int)std::lround(e.NewValue()));
         });
 
-        row.Children().Append(icon);
+        row.Children().Append(sunBox);
         row.Children().Append(slider);
 
         char bBuf[180];
@@ -1850,6 +2032,147 @@ private:
         LogLineW(L"Brightness slider placed ABOVE Volume (nativeStyle=" +
                  std::wstring(nativeSliderStyle ? L"YES" : L"NO") +
                  L", mode='" + mode + L"', initial=" + std::to_wstring(initialPct) + L")");
+    }
+
+    static std::wstring ToLowerW(std::wstring s) {
+        for (auto& ch : s) ch = (wchar_t)towlower(ch);
+        return s;
+    }
+
+    static void CollectSliders(const wux::DependencyObject& node, std::vector<wuxc::Slider>& out, int depth = 0) {
+        if (!node || depth > 24) return;
+        if (auto s = node.try_as<wuxc::Slider>()) {
+            out.push_back(s);
+            return;
+        }
+        int cnt = wuxm::VisualTreeHelper::GetChildrenCount(node);
+        for (int i = 0; i < cnt; ++i) {
+            CollectSliders(wuxm::VisualTreeHelper::GetChild(node, i), out, depth + 1);
+        }
+    }
+
+    static int CountSlidersInSubtree(const wux::DependencyObject& node, int depth = 0) {
+        if (!node || depth > 20) return 0;
+        if (node.try_as<wuxc::Slider>()) return 1;
+        int total = 0;
+        int cnt = wuxm::VisualTreeHelper::GetChildrenCount(node);
+        for (int i = 0; i < cnt; ++i) {
+            total += CountSlidersInSubtree(wuxm::VisualTreeHelper::GetChild(node, i), depth + 1);
+            if (total > 1) return total;
+        }
+        return total;
+    }
+
+    static bool HasVolumeMarker(const wux::DependencyObject& node, int depth = 0) {
+        if (!node || depth > 14) return false;
+        if (auto fi = node.try_as<wuxc::FontIcon>()) {
+            std::wstring g = fi.Glyph().c_str();
+            if (g == L"\uE767" || g == L"\uE74F" || g == L"\uE992" ||
+                g == L"\uE993" || g == L"\uE994" || g == L"\uE995" || g == L"\uE9E9") {
+                return true;
+            }
+        }
+        if (auto fe = node.try_as<wux::FrameworkElement>()) {
+            std::wstring nm = ToLowerW(fe.Name().c_str());
+            std::wstring aid = ToLowerW(wuxa::AutomationProperties::GetAutomationId(fe).c_str());
+            std::wstring anm = ToLowerW(wuxa::AutomationProperties::GetName(fe).c_str());
+            for (const auto& s : { nm, aid, anm }) {
+                if (s.find(L"volume") != std::wstring::npos ||
+                    s.find(L"audio") != std::wstring::npos ||
+                    s.find(L"sound") != std::wstring::npos ||
+                    s.find(L"mixer") != std::wstring::npos ||
+                    s.find(L"音量") != std::wstring::npos) {
+                    return true;
+                }
+            }
+        }
+        int cnt = wuxm::VisualTreeHelper::GetChildrenCount(node);
+        for (int i = 0; i < cnt; ++i) {
+            if (HasVolumeMarker(wuxm::VisualTreeHelper::GetChild(node, i), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    static bool IsSliderRowDisabled(const wuxc::Slider& slider, const wux::DependencyObject& rowStop) {
+        if (!slider.IsEnabled()) return true;
+        auto cur = wuxm::VisualTreeHelper::GetParent(slider);
+        for (int up = 0; up < 10 && cur; ++up) {
+            if (auto ctrl = cur.try_as<wuxc::Control>()) {
+                if (!ctrl.IsEnabled()) return true;
+            }
+            if (cur == rowStop) break;
+            cur = wuxm::VisualTreeHelper::GetParent(cur);
+        }
+        return false;
+    }
+
+    void ApplyDisabledBrightnessHidingOnUI() {
+        if (!m_config.enabled || !m_config.hideDisabledBrightnessSliders) {
+            RestoreHiddenNativeBrightnessRowsOnUI();
+            return;
+        }
+
+        auto sg = FindNamedElement(L"SlidersGroup");
+        if (!sg) return;
+
+        std::vector<wuxc::Slider> sliders;
+        CollectSliders(sg, sliders);
+
+        for (auto& slider : sliders) {
+            wux::DependencyObject rowNode = slider;
+            auto parent = wuxm::VisualTreeHelper::GetParent(rowNode);
+            while (parent && parent != sg) {
+                if (CountSlidersInSubtree(parent) > 1) break;
+                rowNode = parent;
+                parent = wuxm::VisualTreeHelper::GetParent(rowNode);
+            }
+            auto rowUi = rowNode.try_as<wux::UIElement>();
+            if (!rowUi) continue;
+
+            if (HasVolumeMarker(rowNode)) continue;
+
+            bool disabled = IsSliderRowDisabled(slider, rowNode);
+            try {
+                rowUi.Visibility(disabled ? wux::Visibility::Collapsed : wux::Visibility::Visible);
+            } catch (...) {}
+
+            if (disabled) {
+                bool exists = false;
+                for (auto& w : m_hiddenNativeBrightnessRows) {
+                    if (auto existing = w.get(); existing == rowUi) { exists = true; break; }
+                }
+                if (!exists) m_hiddenNativeBrightnessRows.push_back(winrt::make_weak(rowUi));
+            }
+
+            bool tracked = false;
+            for (auto& p : m_trackedNativeBrightSliders) {
+                if (auto existing = p.first.get(); existing == slider) { tracked = true; break; }
+            }
+            if (!tracked) {
+                auto weakSlider = winrt::make_weak(slider);
+                auto weakRow = winrt::make_weak(rowUi);
+                auto weakRowNode = winrt::make_weak(rowNode);
+                auto tok = slider.IsEnabledChanged([this, weakSlider, weakRow, weakRowNode](wf::IInspectable const&, wux::DependencyPropertyChangedEventArgs const&) {
+                    if (!m_config.enabled || !m_config.hideDisabledBrightnessSliders) return;
+                    auto s = weakSlider.get();
+                    auto rUi = weakRow.get();
+                    auto rNode = weakRowNode.get();
+                    if (!s || !rUi || !rNode) return;
+                    try {
+                        bool isDis = IsSliderRowDisabled(s, rNode);
+                        rUi.Visibility(isDis ? wux::Visibility::Collapsed : wux::Visibility::Visible);
+                        if (isDis) {
+                            bool exists = false;
+                            for (auto& w : m_hiddenNativeBrightnessRows) {
+                                if (auto existing = w.get(); existing == rUi) { exists = true; break; }
+                            }
+                            if (!exists) m_hiddenNativeBrightnessRows.push_back(winrt::make_weak(rUi));
+                        }
+                    } catch (...) {}
+                });
+                m_trackedNativeBrightSliders.push_back({ winrt::make_weak(slider), tok });
+            }
+        }
     }
 
     void BuildFooterButtonsUI(const std::vector<CustomActionConfig>& footerActions) {
@@ -2361,9 +2684,11 @@ private:
                 BuildCustomTilesInPagerUI(gv, sv, orderedCustomActions);
                 BuildBrightnessSliderUI();
                 BuildFooterButtonsUI(footerActions);
+                ApplyDisabledBrightnessHidingOnUI();
                 gv.UpdateLayout();
                 m_builtCustomUiGen = curGen;
             } else {
+                ApplyDisabledBrightnessHidingOnUI();
 
                 if (m_customOverlayCanvas) {
                     double gvW = gv.ActualWidth();

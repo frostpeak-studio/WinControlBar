@@ -64,6 +64,24 @@
                     </StackPanel>
                 </Border>
 
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="16,14">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="TlHideDisabledBrightTitleText" Text="自动隐藏不可用的原生亮度条" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="TlHideDisabledBrightDescText" Text="在多显示器下，可能会有显示了亮度条但无法操作的“狗皮膏药”，你可以在此处移除它。"
+                                       FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="HideDisabledBrightToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                      Toggled="HideDisabledBrightToggle_Toggled" VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
                 <Grid Margin="0,4,0,0" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
