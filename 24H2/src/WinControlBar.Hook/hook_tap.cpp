@@ -30,11 +30,14 @@
 #include <unordered_set>
 #include <vector>
 
+#undef GetCurrentTime
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.Numerics.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.h>
+#include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.Text.h>
@@ -43,9 +46,11 @@
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Markup.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 
@@ -83,6 +88,7 @@ static std::wstring g_dataDir;
 static std::atomic<long> g_refCount{ 0 };
 static std::atomic<bool> g_clampEnabled{ true };
 static std::atomic<bool> g_rememberScrollPos{ false };
+static std::atomic<bool> g_ccVisible{ true };
 static std::mutex g_ccHiddenMutex;
 static void (*g_onCcHidden)(void*) = nullptr;
 static void* g_onCcHiddenCtx = nullptr;
@@ -104,14 +110,19 @@ static void LogLine(const std::string& msg) {
     std::lock_guard<std::mutex> lock(g_logMutex);
     if (g_dataDir.empty()) return;
     std::wstring path = g_dataDir + L"\\hook.log";
-    std::ofstream ofs(path, std::ios::app | std::ios::binary);
+    auto openMode = std::ios::app | std::ios::binary;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        ULONGLONG sz = ((ULONGLONG)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        if (sz > 512 * 1024) openMode = std::ios::trunc | std::ios::binary;
+    }
+    std::ofstream ofs(path, openMode);
     if (!ofs) return;
     SYSTEMTIME st{};
     GetLocalTime(&st);
     char prefix[64];
     sprintf_s(prefix, "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
     ofs << prefix << msg << "\r\n";
-    ofs.flush();
 }
 
 static void LogLineW(const std::wstring& msg) { LogLine(WideToUtf8(msg)); }
@@ -345,8 +356,12 @@ static LRESULT CALLBACK ControlCenterSubclassProc(
                 }
             }
         }
+    } else if ((uMsg == WM_SHOWWINDOW && wParam != FALSE) ||
+               (uMsg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)) {
+        g_ccVisible.store(true, std::memory_order_relaxed);
     } else if ((uMsg == WM_SHOWWINDOW && wParam == FALSE) ||
                (uMsg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)) {
+        g_ccVisible.store(false, std::memory_order_relaxed);
         if (g_clampEnabled.load()) {
             void (*cb)(void*) = nullptr;
             void* ctx = nullptr;
@@ -384,6 +399,7 @@ static void EnsureControlCenterSubclassed() {
     if (found) {
         if (SetWindowSubclass(found, ControlCenterSubclassProc, kCcSubclassId, 0)) {
             g_subclassedCcHwnd = found;
+            g_ccVisible.store(IsWindowVisible(found) != FALSE, std::memory_order_relaxed);
             HMONITOR mon = MonitorFromWindow(found, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi{};
             mi.cbSize = sizeof(mi);
@@ -680,20 +696,22 @@ static bool IsMonitorBuiltinKey(const std::wstring& key) {
     return key == L"monitor_cpu" || key == L"monitor_gpu" || key == L"monitor_ram";
 }
 
-static std::mutex g_perfMutex;
+static std::mutex g_cpuMutex;
+static std::mutex g_gpuMutex;
 static ULONGLONG g_prevCpuIdle = 0, g_prevCpuKernel = 0, g_prevCpuUser = 0;
 static int g_lastCpuPct = 0;
 static PDH_HQUERY g_gpuQuery = nullptr;
 static PDH_HCOUNTER g_gpuCounter = nullptr;
 static bool g_gpuInitTried = false;
 static int g_lastGpuPct = 0;
+static std::vector<BYTE> g_gpuPdhBuf;
 
 static ULONGLONG FileTimeToU64(const FILETIME& ft) {
     return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
 }
 
 static int SampleCpuUsagePercent() {
-    std::lock_guard<std::mutex> lock(g_perfMutex);
+    std::lock_guard<std::mutex> lock(g_cpuMutex);
     FILETIME idle{}, kernel{}, user{};
     if (!GetSystemTimes(&idle, &kernel, &user)) return g_lastCpuPct;
     ULONGLONG i = FileTimeToU64(idle), k = FileTimeToU64(kernel), u = FileTimeToU64(user);
@@ -719,7 +737,7 @@ static int SampleRamUsagePercent() {
 }
 
 static int SampleGpuUsagePercent() {
-    std::lock_guard<std::mutex> lock(g_perfMutex);
+    std::lock_guard<std::mutex> lock(g_gpuMutex);
     if (!g_gpuInitTried) {
         g_gpuInitTried = true;
         if (PdhOpenQueryW(nullptr, 0, &g_gpuQuery) == ERROR_SUCCESS) {
@@ -735,21 +753,32 @@ static int SampleGpuUsagePercent() {
     if (!g_gpuQuery || !g_gpuCounter) return g_lastGpuPct;
     if (PdhCollectQueryData(g_gpuQuery) != ERROR_SUCCESS) return g_lastGpuPct;
 
-    DWORD bufSize = 0, itemCount = 0;
-    PDH_STATUS st = PdhGetFormattedCounterArrayW(g_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount, nullptr);
-    if (st == (PDH_STATUS)PDH_MORE_DATA && bufSize > 0 && itemCount > 0) {
-        std::vector<BYTE> buf(bufSize);
-        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buf.data());
-        if (PdhGetFormattedCounterArrayW(g_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount, items) == ERROR_SUCCESS) {
-            double maxEngine = 0.0;
-            for (DWORD k = 0; k < itemCount; ++k) {
-                if (items[k].FmtValue.CStatus == ERROR_SUCCESS) {
-                    if (items[k].FmtValue.doubleValue > maxEngine)
-                        maxEngine = items[k].FmtValue.doubleValue;
-                }
-            }
-            g_lastGpuPct = std::clamp((int)std::lround(maxEngine), 0, 100);
+    DWORD bufSize = (DWORD)g_gpuPdhBuf.size();
+    DWORD itemCount = 0;
+    PDH_STATUS st = (bufSize > 0)
+        ? PdhGetFormattedCounterArrayW(g_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount,
+            reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(g_gpuPdhBuf.data()))
+        : (PDH_STATUS)PDH_MORE_DATA;
+    if (st == (PDH_STATUS)PDH_MORE_DATA) {
+        if (bufSize == 0) {
+            PdhGetFormattedCounterArrayW(g_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount, nullptr);
         }
+        if (bufSize > 0) {
+            g_gpuPdhBuf.resize(bufSize);
+            st = PdhGetFormattedCounterArrayW(g_gpuCounter, PDH_FMT_DOUBLE, &bufSize, &itemCount,
+                reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(g_gpuPdhBuf.data()));
+        }
+    }
+    if (st == ERROR_SUCCESS && itemCount > 0) {
+        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(g_gpuPdhBuf.data());
+        double maxEngine = 0.0;
+        for (DWORD k = 0; k < itemCount; ++k) {
+            if (items[k].FmtValue.CStatus == ERROR_SUCCESS) {
+                if (items[k].FmtValue.doubleValue > maxEngine)
+                    maxEngine = items[k].FmtValue.doubleValue;
+            }
+        }
+        g_lastGpuPct = std::clamp((int)std::lround(maxEngine), 0, 100);
     }
     return g_lastGpuPct;
 }
@@ -757,7 +786,6 @@ static int SampleGpuUsagePercent() {
 static std::atomic<int> g_cachedCpuPct{ 0 };
 static std::atomic<int> g_cachedGpuPct{ 0 };
 static std::atomic<int> g_cachedRamPct{ 0 };
-static std::atomic<bool> g_cpuRamSampling{ false };
 static std::atomic<bool> g_gpuSampling{ false };
 static std::atomic<ULONGLONG> g_lastCpuRamSampleTick{ 0 };
 static std::atomic<ULONGLONG> g_lastGpuSampleTick{ 0 };
@@ -771,40 +799,41 @@ static ULONGLONG MonitorSpeedToMs(const std::wstring& speed) {
 static void TriggerAsyncCpuRamSample(ULONGLONG intervalMs) {
     ULONGLONG now = GetTickCount64();
     ULONGLONG minGap = (intervalMs > 150) ? (intervalMs - 100) : 200;
-    if (now - g_lastCpuRamSampleTick.load() < minGap) return;
-    if (g_cpuRamSampling.exchange(true)) return;
-    g_lastCpuRamSampleTick.store(now);
-    std::thread([]() {
-        try {
-            g_cachedCpuPct.store(SampleCpuUsagePercent());
-            g_cachedRamPct.store(SampleRamUsagePercent());
-        } catch (...) {}
-        g_cpuRamSampling.store(false);
-    }).detach();
+    ULONGLONG prev = g_lastCpuRamSampleTick.load(std::memory_order_relaxed);
+    if (now - prev < minGap) return;
+    if (!g_lastCpuRamSampleTick.compare_exchange_strong(prev, now)) return;
+
+    g_cachedCpuPct.store(SampleCpuUsagePercent(), std::memory_order_relaxed);
+    g_cachedRamPct.store(SampleRamUsagePercent(), std::memory_order_relaxed);
+}
+
+static DWORD WINAPI GpuSampleWorkItem(LPVOID) {
+    try {
+        g_cachedGpuPct.store(SampleGpuUsagePercent(), std::memory_order_relaxed);
+    } catch (...) {}
+    g_gpuSampling.store(false, std::memory_order_release);
+    return 0;
 }
 
 static void TriggerAsyncGpuSample(ULONGLONG intervalMs) {
     ULONGLONG now = GetTickCount64();
     ULONGLONG minGap = (intervalMs > 150) ? (intervalMs - 100) : 200;
-    if (now - g_lastGpuSampleTick.load() < minGap) return;
-    if (g_gpuSampling.exchange(true)) return;
-    g_lastGpuSampleTick.store(now);
-    std::thread([]() {
-        try {
-            g_cachedGpuPct.store(SampleGpuUsagePercent());
-        } catch (...) {}
-        g_gpuSampling.store(false);
-    }).detach();
+    if (now - g_lastGpuSampleTick.load(std::memory_order_relaxed) < minGap) return;
+    if (g_gpuSampling.exchange(true, std::memory_order_acq_rel)) return;
+    g_lastGpuSampleTick.store(now, std::memory_order_relaxed);
+    if (!QueueUserWorkItem(GpuSampleWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
+        g_gpuSampling.store(false, std::memory_order_release);
+    }
 }
 
 static std::wstring FormatMonitorLabel(const std::wstring& key, HookLang , ULONGLONG intervalMs = 1000) {
     if (key == L"monitor_gpu") {
         TriggerAsyncGpuSample(intervalMs);
-        return L"GPU " + std::to_wstring(g_cachedGpuPct.load()) + L"%";
+        return L"GPU " + std::to_wstring(g_cachedGpuPct.load(std::memory_order_relaxed)) + L"%";
     }
     TriggerAsyncCpuRamSample(intervalMs);
-    if (key == L"monitor_cpu") return L"CPU " + std::to_wstring(g_cachedCpuPct.load()) + L"%";
-    if (key == L"monitor_ram") return L"RAM " + std::to_wstring(g_cachedRamPct.load()) + L"%";
+    if (key == L"monitor_cpu") return L"CPU " + std::to_wstring(g_cachedCpuPct.load(std::memory_order_relaxed)) + L"%";
+    if (key == L"monitor_ram") return L"RAM " + std::to_wstring(g_cachedRamPct.load(std::memory_order_relaxed)) + L"%";
     return L"";
 }
 
@@ -813,6 +842,7 @@ struct MonitorLabelEntry {
     std::wstring key;
     ULONGLONG intervalMs = 1000;
     ULONGLONG lastTick = 0;
+    std::wstring lastText;
 };
 
 static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& methodIn,
@@ -1217,6 +1247,7 @@ class WinControlBarHook : public IObjectWithSite, public IVisualTreeServiceCallb
     wuxc::Grid m_outerContentGrid{ nullptr };
     wuxc::GridView m_wrappedGv{ nullptr };
     wuxc::ControlTemplate m_origGvTemplate{ nullptr };
+    wuxc::ControlTemplate m_cachedBareBtnTemplate{ nullptr };
     int m_origGvRow = 0, m_origGvCol = 0, m_origGvRowSpan = 1, m_origGvColSpan = 1;
     wux::Thickness m_origGvMargin{};
     wux::HorizontalAlignment m_origGvHAlign = wux::HorizontalAlignment::Stretch;
@@ -1226,9 +1257,10 @@ class WinControlBarHook : public IObjectWithSite, public IVisualTreeServiceCallb
     wuxc::Grid m_customOverlayParent{ nullptr };
     wux::FrameworkElement m_footerHost{ nullptr };
     wuxc::Grid m_footerParent{ nullptr };
-    wuxc::Grid m_customL2Panel{ nullptr };
+    wux::FrameworkElement m_customL2Panel{ nullptr };
     wuxc::Grid m_customL2Host{ nullptr };
     std::vector<std::pair<winrt::weak_ref<wux::UIElement>, wux::Visibility>> m_hiddenL1Children;
+    uint64_t m_l2AnimSeq = 0;
 
     wux::FrameworkElement m_brightnessRow{ nullptr };
     wuxc::Grid m_brightnessHost{ nullptr };
@@ -1341,7 +1373,7 @@ public:
             CreateDirectoryW(g_dataDir.c_str(), nullptr);
 
             m_myEpoch = s_activeHookEpoch.fetch_add(1) + 1;
-            LogLineW(L"WinControlBar.Hook v11.26300.2612.2727 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
+            LogLineW(L"WinControlBar.Hook v11.26300.2612.2805 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
                      L" epoch=" + std::to_wstring(m_myEpoch));
 
             if (!m_vts || !m_diag) return E_FAIL;
@@ -1438,7 +1470,7 @@ public:
             if (interesting && !m_isApplying.load()) {
                 ScheduleApply(32);
             }
-            if (l2Interesting) {
+            if (l2Interesting && !m_customL2Panel) {
                 ScheduleL2HeaderRefresh();
             }
         } catch (...) {}
@@ -1609,24 +1641,153 @@ private:
         }
     }
 
-    void CloseCustomFolderL2OnUI() {
+    static bool IsSystemAnimationsEnabled() {
         try {
-            if (m_customL2Panel && m_customL2Host) {
-                uint32_t idx = 0;
-                if (m_customL2Host.Children().IndexOf(m_customL2Panel, idx)) {
-                    m_customL2Host.Children().RemoveAt(idx);
-                }
-            }
-            for (auto& pair : m_hiddenL1Children) {
-                if (auto ui = pair.first.get()) {
-                    ui.Visibility(pair.second);
-                }
-            }
+            thread_local winrt::Windows::UI::ViewManagement::UISettings uiSettings{ nullptr };
+            if (!uiSettings) uiSettings = winrt::Windows::UI::ViewManagement::UISettings();
+            return uiSettings.AnimationsEnabled();
+        } catch (...) {
+            return false;
+        }
+    }
+
+    static void ResetCompositionVisual(wux::UIElement const& ui) {
+        try {
+            auto vis = winrt::Windows::UI::Xaml::Hosting::ElementCompositionPreview::GetElementVisual(ui);
+            vis.StopAnimation(L"Translation");
+            vis.StopAnimation(L"Opacity");
+            vis.Properties().InsertVector3(L"Translation", { 0.0f, 0.0f, 0.0f });
+            vis.Opacity(1.0f);
         } catch (...) {}
+    }
+
+    static winrt::Windows::UI::Composition::CompositionAnimationGroup MakeNativeL2TransitionGroup(
+        winrt::Windows::UI::Composition::Compositor const& compositor,
+        float fromX, float toX, float fromOpacity, float toOpacity)
+    {
+        using namespace winrt::Windows::UI::Composition;
+        using namespace winrt::Windows::Foundation::Numerics;
+
+        auto group = compositor.CreateAnimationGroup();
+
+        auto easing = compositor.CreateCubicBezierEasingFunction(float2(0.0f, 0.0f), float2(0.0f, 1.0f));
+        auto transAnim = compositor.CreateVector3KeyFrameAnimation();
+        transAnim.InsertKeyFrame(0.0f, float3(fromX, 0.0f, 0.0f));
+        transAnim.InsertKeyFrame(1.0f, float3(toX, 0.0f, 0.0f), easing);
+        transAnim.Duration(std::chrono::milliseconds(333));
+        transAnim.Target(L"Translation");
+        group.Add(transAnim);
+
+        auto opAnim = compositor.CreateScalarKeyFrameAnimation();
+        opAnim.InsertKeyFrame(0.0f, fromOpacity);
+        opAnim.InsertKeyFrame(1.0f, toOpacity);
+        opAnim.Duration(std::chrono::milliseconds(83));
+        opAnim.Target(L"Opacity");
+        group.Add(opAnim);
+
+        return group;
+    }
+
+    void CloseCustomFolderL2OnUI(bool animate = false) {
+        uint64_t seq = ++m_l2AnimSeq;
+        auto oldL2 = m_customL2Panel;
+        auto host = m_customL2Host;
+        auto hiddenCopy = m_hiddenL1Children;
+
         m_hiddenL1Children.clear();
         m_customL2Panel = nullptr;
         m_customL2Host = nullptr;
+
+        bool doAnim = animate && oldL2 && host && IsSystemAnimationsEnabled();
+        if (!doAnim) {
+            try {
+                if (oldL2 && host) {
+                    uint32_t idx = 0;
+                    if (host.Children().IndexOf(oldL2, idx)) {
+                        host.Children().RemoveAt(idx);
+                    }
+                }
+                for (auto& pair : hiddenCopy) {
+                    if (auto ui = pair.first.get()) {
+                        ResetCompositionVisual(ui);
+                        ui.Opacity(1.0);
+                        ui.Visibility(pair.second);
+                    }
+                }
+            } catch (...) {}
+            RefreshAllStatefulVisuals();
+            return;
+        }
+
+        try {
+            using namespace winrt::Windows::UI::Composition;
+            using namespace winrt::Windows::UI::Xaml::Hosting;
+
+            oldL2.IsHitTestVisible(false);
+            auto hostVis = ElementCompositionPreview::GetElementVisual(host);
+            auto compositor = hostVis.Compositor();
+            hostVis.Clip(compositor.CreateInsetClip());
+
+            auto outGroup = MakeNativeL2TransitionGroup(compositor, 0.0f, -20.0f, 1.0f, 0.0f);
+            auto inGroup = MakeNativeL2TransitionGroup(compositor, 20.0f, 0.0f, 0.0f, 1.0f);
+
+            auto batch = compositor.CreateScopedBatch(CompositionBatchTypes::Animation);
+
+            ElementCompositionPreview::SetIsTranslationEnabled(oldL2, true);
+            auto l2Vis = ElementCompositionPreview::GetElementVisual(oldL2);
+            l2Vis.StartAnimationGroup(outGroup);
+
+            for (auto& pair : hiddenCopy) {
+                if (auto ui = pair.first.get()) {
+                    ui.Visibility(pair.second);
+                    if (pair.second == wux::Visibility::Visible) {
+                        ElementCompositionPreview::SetIsTranslationEnabled(ui, true);
+                        auto uiVis = ElementCompositionPreview::GetElementVisual(ui);
+                        uiVis.Properties().InsertVector3(L"Translation", { 20.0f, 0.0f, 0.0f });
+                        uiVis.Opacity(0.0f);
+                        uiVis.StartAnimationGroup(inGroup);
+                    } else {
+                        ResetCompositionVisual(ui);
+                    }
+                }
+            }
+
+            batch.End();
+            batch.Completed([this, seq, oldL2, host, hiddenCopy](wf::IInspectable const&, CompositionBatchCompletedEventArgs const&) {
+                try {
+                    if (oldL2 && host) {
+                        uint32_t idx = 0;
+                        if (host.Children().IndexOf(oldL2, idx)) {
+                            host.Children().RemoveAt(idx);
+                        }
+                    }
+                    if (m_l2AnimSeq != seq) return;
+                    for (auto& pair : hiddenCopy) {
+                        if (auto ui = pair.first.get()) {
+                            ResetCompositionVisual(ui);
+                        }
+                    }
+                    RefreshAllStatefulVisuals();
+                } catch (...) {}
+            });
+            return;
+        } catch (...) {
+            try {
+                if (oldL2 && host) {
+                    uint32_t idx = 0;
+                    if (host.Children().IndexOf(oldL2, idx)) host.Children().RemoveAt(idx);
+                }
+                for (auto& pair : hiddenCopy) {
+                    if (auto ui = pair.first.get()) {
+                        ResetCompositionVisual(ui);
+                        ui.Opacity(1.0);
+                        ui.Visibility(pair.second);
+                    }
+                }
+            } catch (...) {}
+        }
         RefreshAllStatefulVisuals();
+        (void)seq;
     }
 
     void OpenCustomFolderL2OnUI(const CustomActionConfig& folder) {
@@ -1643,26 +1804,60 @@ private:
         wuxm::FontFamily uiFont(L"Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
         wuxm::SolidColorBrush transparentBrush(winrt::Windows::UI::Colors::Transparent());
 
-        auto makeL2Colors = [](wux::ElementTheme theme) {
+        auto rootBorderNode = FindNamedElement(L"RootGridBorder");
+        auto rootBorderWeak = rootBorderNode ? winrt::make_weak(rootBorderNode.try_as<wuxc::Border>()) : winrt::weak_ref<wuxc::Border>{ nullptr };
+        auto tryLookupBrush = [](const wchar_t* key) -> wuxm::Brush {
+            try {
+                auto res = wux::Application::Current().Resources();
+                auto k = winrt::box_value(key);
+                if (res.HasKey(k)) {
+                    if (auto b = res.Lookup(k).try_as<wuxm::Brush>()) return b;
+                }
+            } catch (...) {}
+            return nullptr;
+        };
+
+        auto makeL2Colors = [rootBorderWeak, tryLookupBrush, transparentBrush](wux::ElementTheme theme) {
             bool isLight = (theme == wux::ElementTheme::Light);
             struct C {
-                wuxm::SolidColorBrush fg{ nullptr };
-                wuxm::SolidColorBrush subFg{ nullptr };
-                wuxm::SolidColorBrush div{ nullptr };
-                wuxm::SolidColorBrush footBg{ nullptr };
+                wuxm::Brush fg{ nullptr };
+                wuxm::Brush subFg{ nullptr };
+                wuxm::Brush div{ nullptr };
+                wuxm::Brush bodyBg{ nullptr };
+                wuxm::Brush footBg{ nullptr };
             } c;
-            c.fg = wuxm::SolidColorBrush(isLight
-                ? winrt::Windows::UI::ColorHelper::FromArgb(0xE4, 0x00, 0x00, 0x00)
-                : winrt::Windows::UI::ColorHelper::FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
-            c.subFg = wuxm::SolidColorBrush(isLight
-                ? winrt::Windows::UI::ColorHelper::FromArgb(0x9E, 0x00, 0x00, 0x00)
-                : winrt::Windows::UI::ColorHelper::FromArgb(0xC5, 0xFF, 0xFF, 0xFF));
-            c.div = wuxm::SolidColorBrush(isLight
-                ? winrt::Windows::UI::ColorHelper::FromArgb(0x14, 0x00, 0x00, 0x00)
-                : winrt::Windows::UI::ColorHelper::FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
-            c.footBg = wuxm::SolidColorBrush(isLight
-                ? winrt::Windows::UI::ColorHelper::FromArgb(0x0A, 0x00, 0x00, 0x00)
-                : winrt::Windows::UI::ColorHelper::FromArgb(0x28, 0x00, 0x00, 0x00));
+
+            c.fg = tryLookupBrush(L"TextFillColorPrimaryBrush");
+            if (!c.fg) {
+                c.fg = wuxm::SolidColorBrush(isLight
+                    ? winrt::Windows::UI::ColorHelper::FromArgb(0xE4, 0x00, 0x00, 0x00)
+                    : winrt::Windows::UI::ColorHelper::FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+            }
+            c.subFg = tryLookupBrush(L"TextFillColorSecondaryBrush");
+            if (!c.subFg) {
+                c.subFg = wuxm::SolidColorBrush(isLight
+                    ? winrt::Windows::UI::ColorHelper::FromArgb(0x9E, 0x00, 0x00, 0x00)
+                    : winrt::Windows::UI::ColorHelper::FromArgb(0xC5, 0xFF, 0xFF, 0xFF));
+            }
+            if (auto rb = rootBorderWeak.get()) {
+                try { c.bodyBg = rb.Background(); } catch (...) {}
+            }
+            if (!c.bodyBg) c.bodyBg = tryLookupBrush(L"ControlCenterOverlayBrush");
+            if (!c.bodyBg) c.bodyBg = tryLookupBrush(L"LayerOnAcrylicFillColorDefaultBrush");
+            if (!c.bodyBg) {
+                c.bodyBg = wuxm::SolidColorBrush(isLight
+                    ? winrt::Windows::UI::ColorHelper::FromArgb(0x40, 0xFF, 0xFF, 0xFF)
+                    : winrt::Windows::UI::ColorHelper::FromArgb(0x0A, 0xFF, 0xFF, 0xFF));
+            }
+            c.div = tryLookupBrush(L"HorizontalRuleBrush");
+            if (!c.div) c.div = tryLookupBrush(L"CardStrokeColorDefaultBrush");
+            if (!c.div) {
+                c.div = wuxm::SolidColorBrush(isLight
+                    ? winrt::Windows::UI::ColorHelper::FromArgb(0x0F, 0x00, 0x00, 0x00)
+                    : winrt::Windows::UI::ColorHelper::FromArgb(0x19, 0x00, 0x00, 0x00));
+            }
+            c.footBg = tryLookupBrush(L"L2FooterBackground");
+            if (!c.footBg) c.footBg = transparentBrush;
             return c;
         };
 
@@ -1707,7 +1902,7 @@ private:
         backIcon.Foreground(cols.fg);
         backBtn.Content(backIcon);
         backBtn.Click([this](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-            CloseCustomFolderL2OnUI();
+            CloseCustomFolderL2OnUI(true);
         });
         wuxc::Grid::SetColumn(backBtn, 0);
 
@@ -1731,7 +1926,7 @@ private:
 
         wuxc::StackPanel itemsPanel;
         itemsPanel.Spacing(2);
-        itemsPanel.Padding(wux::ThicknessHelper::FromLengths(4, 8, 4, 12));
+        itemsPanel.Padding(wux::ThicknessHelper::FromLengths(4, 0, 4, 12));
 
         std::vector<CustomActionConfig> children;
         for (const auto& act : m_config.customActions) {
@@ -1759,12 +1954,14 @@ private:
             return b;
         };
         auto rowBrushes = std::make_shared<L2RowBrushes>(makeL2RowBrushes(l1.ActualTheme()));
-        wuxc::ControlTemplate bareRowBtnTemplate{ nullptr };
-        try {
-            bareRowBtnTemplate = wux::Markup::XamlReader::Load(
-                LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button"><ContentPresenter /></ControlTemplate>)")
-                .try_as<wuxc::ControlTemplate>();
-        } catch (...) {}
+        if (!m_cachedBareBtnTemplate) {
+            try {
+                m_cachedBareBtnTemplate = wux::Markup::XamlReader::Load(
+                    LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button"><ContentPresenter /></ControlTemplate>)")
+                    .try_as<wuxc::ControlTemplate>();
+            } catch (...) {}
+        }
+        auto bareRowBtnTemplate = m_cachedBareBtnTemplate;
 
         if (children.empty()) {
             wuxc::TextBlock emptyTb;
@@ -2122,12 +2319,17 @@ private:
             wux::DispatcherTimer l2Timer;
             l2Timer.Interval(std::chrono::milliseconds(minMs));
             l2Timer.Tick([l2MonitorLabels, lang](wf::IInspectable const&, wf::IInspectable const&) {
+                if (!g_ccVisible.load(std::memory_order_relaxed)) return;
                 try {
                     ULONGLONG now = GetTickCount64();
                     for (auto& m : *l2MonitorLabels) {
                         if (now - m.lastTick + 50 >= m.intervalMs) {
                             m.lastTick = now;
-                            m.tb.Text(FormatMonitorLabel(m.key, lang, m.intervalMs));
+                            auto nextText = FormatMonitorLabel(m.key, lang, m.intervalMs);
+                            if (nextText != m.lastText) {
+                                m.lastText = nextText;
+                                m.tb.Text(nextText);
+                            }
                         }
                     }
                 } catch (...) {}
@@ -2141,6 +2343,13 @@ private:
         sv.Content(itemsPanel);
         wuxc::Grid::SetRow(sv, 1);
 
+        wuxc::Border l2BodyBgBorder;
+        l2BodyBgBorder.Background(cols.bodyBg);
+        l2BodyBgBorder.IsHitTestVisible(false);
+        wuxc::Grid::SetRow(l2BodyBgBorder, 0);
+        wuxc::Grid::SetRowSpan(l2BodyBgBorder, 2);
+
+        panel.Children().Append(l2BodyBgBorder);
         panel.Children().Append(header);
         panel.Children().Append(sv);
         panel.Children().Append(l2FooterBorder);
@@ -2148,13 +2357,14 @@ private:
         panel.PreviewKeyDown([this](wf::IInspectable const&, wux::Input::KeyRoutedEventArgs const& e) {
             if (e.Key() == winrt::Windows::System::VirtualKey::Escape) {
                 e.Handled(true);
-                CloseCustomFolderL2OnUI();
+                CloseCustomFolderL2OnUI(true);
             }
         });
 
-        panel.ActualThemeChanged([backIcon, titleTb, l2FooterBorder, l2FooterActionTb, gearIcon, makeL2Colors, rowBrushes, makeL2RowBrushes](wux::FrameworkElement const& sender, wf::IInspectable const&) {
+        panel.ActualThemeChanged([l2BodyBgBorder, backIcon, titleTb, l2FooterBorder, l2FooterActionTb, gearIcon, makeL2Colors, rowBrushes, makeL2RowBrushes](wux::FrameworkElement const& sender, wf::IInspectable const&) {
             try {
                 auto c = makeL2Colors(sender.ActualTheme());
+                l2BodyBgBorder.Background(c.bodyBg);
                 backIcon.Foreground(c.fg);
                 titleTb.Foreground(c.fg);
                 l2FooterBorder.Background(c.footBg);
@@ -2165,28 +2375,116 @@ private:
             } catch (...) {}
         });
 
+        uint64_t animSeq = ++m_l2AnimSeq;
+        bool animOn = IsSystemAnimationsEnabled();
+
+        auto l1ParentObj = wuxm::VisualTreeHelper::GetParent(l1);
+        auto rootHost = l1ParentObj ? l1ParentObj.try_as<wuxc::Grid>() : nullptr;
+        wuxc::Grid mountHost = rootHost ? rootHost : l1;
+        RemoveNamedChildrenFromGrid(mountHost, L"WinControlBar_CustomL2Panel");
+
         m_hiddenL1Children.clear();
-        uint32_t cnt = l1.Children().Size();
-        for (uint32_t i = 0; i < cnt; ++i) {
-            if (auto ui = l1.Children().GetAt(i).try_as<wux::UIElement>()) {
-                m_hiddenL1Children.push_back({ winrt::make_weak(ui), ui.Visibility() });
-                ui.Visibility(wux::Visibility::Collapsed);
+        if (rootHost) {
+            m_hiddenL1Children.push_back({ winrt::make_weak(l1.as<wux::UIElement>()), l1.Visibility() });
+            if (!animOn) {
+                l1.Visibility(wux::Visibility::Collapsed);
             }
+            wuxc::Grid::SetRow(panel, wuxc::Grid::GetRow(l1));
+            wuxc::Grid::SetColumn(panel, wuxc::Grid::GetColumn(l1));
+            wuxc::Grid::SetRowSpan(panel, wuxc::Grid::GetRowSpan(l1));
+            wuxc::Grid::SetColumnSpan(panel, wuxc::Grid::GetColumnSpan(l1));
+        } else {
+            uint32_t cnt = l1.Children().Size();
+            for (uint32_t i = 0; i < cnt; ++i) {
+                if (auto ui = l1.Children().GetAt(i).try_as<wux::UIElement>()) {
+                    m_hiddenL1Children.push_back({ winrt::make_weak(ui), ui.Visibility() });
+                    if (!animOn) {
+                        ui.Visibility(wux::Visibility::Collapsed);
+                    }
+                }
+            }
+            int rowSpan = (std::max)(1, (int)l1.RowDefinitions().Size());
+            int colSpan = (std::max)(1, (int)l1.ColumnDefinitions().Size());
+            wuxc::Grid::SetRow(panel, 0);
+            wuxc::Grid::SetColumn(panel, 0);
+            wuxc::Grid::SetRowSpan(panel, rowSpan);
+            wuxc::Grid::SetColumnSpan(panel, colSpan);
         }
 
-        int rowSpan = (std::max)(1, (int)l1.RowDefinitions().Size());
-        int colSpan = (std::max)(1, (int)l1.ColumnDefinitions().Size());
-        wuxc::Grid::SetRow(panel, 0);
-        wuxc::Grid::SetColumn(panel, 0);
-        wuxc::Grid::SetRowSpan(panel, rowSpan);
-        wuxc::Grid::SetColumnSpan(panel, colSpan);
-        l1.Children().Append(panel);
+        if (animOn) {
+            using namespace winrt::Windows::UI::Composition;
+            using namespace winrt::Windows::UI::Xaml::Hosting;
+
+            try {
+                ElementCompositionPreview::SetIsTranslationEnabled(panel, true);
+                auto preVis = ElementCompositionPreview::GetElementVisual(panel);
+                preVis.Properties().InsertVector3(L"Translation", { -20.0f, 0.0f, 0.0f });
+                preVis.Opacity(0.0f);
+            } catch (...) {}
+
+            auto l1List = m_hiddenL1Children;
+            auto animStarted = std::make_shared<bool>(false);
+            panel.Loaded([this, animSeq, mountHost, panel, l1List, backBtn, animStarted](wf::IInspectable const&, wux::RoutedEventArgs const&) {
+                if (*animStarted) return;
+                *animStarted = true;
+                if (m_l2AnimSeq != animSeq) return;
+                try {
+                    auto hostVis = ElementCompositionPreview::GetElementVisual(mountHost);
+                    auto compositor = hostVis.Compositor();
+                    hostVis.Clip(compositor.CreateInsetClip());
+
+                    auto outGroup = MakeNativeL2TransitionGroup(compositor, 0.0f, 20.0f, 1.0f, 0.0f);
+                    auto inGroup = MakeNativeL2TransitionGroup(compositor, -20.0f, 0.0f, 0.0f, 1.0f);
+
+                    auto batch = compositor.CreateScopedBatch(CompositionBatchTypes::Animation);
+
+                    for (auto& pair : l1List) {
+                        if (auto ui = pair.first.get()) {
+                            if (pair.second == wux::Visibility::Visible) {
+                                ElementCompositionPreview::SetIsTranslationEnabled(ui, true);
+                                auto uiVis = ElementCompositionPreview::GetElementVisual(ui);
+                                uiVis.StartAnimationGroup(outGroup);
+                            }
+                        }
+                    }
+
+                    auto l2Vis = ElementCompositionPreview::GetElementVisual(panel);
+                    l2Vis.StartAnimationGroup(inGroup);
+
+                    batch.End();
+                    batch.Completed([this, animSeq, l1List, panel](wf::IInspectable const&, CompositionBatchCompletedEventArgs const&) {
+                        try {
+                            if (m_l2AnimSeq != animSeq) return;
+                            ResetCompositionVisual(panel);
+                            for (auto& pair : l1List) {
+                                if (auto ui = pair.first.get()) {
+                                    ui.Visibility(wux::Visibility::Collapsed);
+                                    ResetCompositionVisual(ui);
+                                }
+                            }
+                        } catch (...) {}
+                    });
+                } catch (...) {
+                    ResetCompositionVisual(panel);
+                    for (auto& pair : l1List) {
+                        if (auto ui = pair.first.get()) {
+                            ui.Visibility(wux::Visibility::Collapsed);
+                            ResetCompositionVisual(ui);
+                        }
+                    }
+                }
+                try { backBtn.Focus(wux::FocusState::Programmatic); } catch (...) {}
+            });
+
+            mountHost.Children().Append(panel);
+        } else {
+            mountHost.Children().Append(panel);
+            try { backBtn.Focus(wux::FocusState::Programmatic); } catch (...) {}
+        }
 
         m_customL2Panel = panel;
-        m_customL2Host = l1;
+        m_customL2Host = mountHost;
         LogLineW(L"Opened custom folder L2: '" + folder.title + L"' children=" + std::to_wstring(children.size()));
-
-        try { backBtn.Focus(wux::FocusState::Programmatic); } catch (...) {}
     }
 
     void RemoveCustomUIOnUI() {
@@ -3437,12 +3735,17 @@ private:
             wux::DispatcherTimer perfTimer;
             perfTimer.Interval(std::chrono::milliseconds(minMs));
             perfTimer.Tick([monitorLabels, lang](wf::IInspectable const&, wf::IInspectable const&) {
+                if (!g_ccVisible.load(std::memory_order_relaxed)) return;
                 try {
                     ULONGLONG now = GetTickCount64();
                     for (auto& m : *monitorLabels) {
                         if (now - m.lastTick + 50 >= m.intervalMs) {
                             m.lastTick = now;
-                            m.tb.Text(FormatMonitorLabel(m.key, lang, m.intervalMs));
+                            auto nextText = FormatMonitorLabel(m.key, lang, m.intervalMs);
+                            if (nextText != m.lastText) {
+                                m.lastText = nextText;
+                                m.tb.Text(nextText);
+                            }
                         }
                     }
                 } catch (...) {}
@@ -3506,11 +3809,14 @@ private:
 
         if (sv) {
             m_trackedScrollViewer = winrt::make_weak(sv);
-            m_viewChangedToken = sv.ViewChanged([this](wf::IInspectable const&,
-                                                        wuxc::ScrollViewerViewChangedEventArgs const&) {
-                SyncOverlayTilePositions();
-            });
-            m_hasViewChangedToken = true;
+
+            if (!m_outerContentGrid || m_customOverlayParent != m_outerContentGrid) {
+                m_viewChangedToken = sv.ViewChanged([this](wf::IInspectable const&,
+                                                            wuxc::ScrollViewerViewChangedEventArgs const&) {
+                    SyncOverlayTilePositions();
+                });
+                m_hasViewChangedToken = true;
+            }
         }
 
         SyncOverlayTilePositions();
@@ -4330,12 +4636,17 @@ private:
             wux::DispatcherTimer footerTimer;
             footerTimer.Interval(std::chrono::milliseconds(minMs));
             footerTimer.Tick([footerMonitorLabels, lang](wf::IInspectable const&, wf::IInspectable const&) {
+                if (!g_ccVisible.load(std::memory_order_relaxed)) return;
                 try {
                     ULONGLONG now = GetTickCount64();
                     for (auto& m : *footerMonitorLabels) {
                         if (now - m.lastTick + 50 >= m.intervalMs) {
                             m.lastTick = now;
-                            m.tb.Text(FormatMonitorLabel(m.key, lang, m.intervalMs));
+                            auto nextText = FormatMonitorLabel(m.key, lang, m.intervalMs);
+                            if (nextText != m.lastText) {
+                                m.lastText = nextText;
+                                m.tb.Text(nextText);
+                            }
                         }
                     }
                 } catch (...) {}
@@ -4868,7 +5179,7 @@ private:
         m_watchThread = std::thread([this]() {
             HANDLE hEvent = CreateEventW(nullptr, FALSE, FALSE, L"Local\\WinControlBar_ReloadEvent");
             while (!m_stop.load() && m_myEpoch == s_activeHookEpoch.load()) {
-                DWORD w = hEvent ? WaitForSingleObject(hEvent, 1000) : (Sleep(1000), WAIT_TIMEOUT);
+                DWORD w = hEvent ? WaitForSingleObject(hEvent, 5000) : (Sleep(5000), WAIT_TIMEOUT);
                 if (m_stop.load() || m_myEpoch != s_activeHookEpoch.load()) break;
                 EnsureControlCenterSubclassed();
                 bool signaled = (w == WAIT_OBJECT_0);

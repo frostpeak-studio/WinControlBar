@@ -22,6 +22,12 @@ public sealed class HookInjectorService : IDisposable
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowW(string? lpClassName, string? lpWindowName);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassNameW(IntPtr hWnd, [Out] char[] lpClassName, int nMaxCount);
 
@@ -43,11 +49,13 @@ public sealed class HookInjectorService : IDisposable
         string wszInitializationData);
 
     private readonly ConfigService _configService;
-    private readonly PeriodicTimer _timer = new(TimeSpan.FromMilliseconds(1500));
+    private readonly PeriodicTimer _timer = new(TimeSpan.FromMilliseconds(3000));
     private readonly CancellationTokenSource _cts = new();
     private int _attachedPid;
     private string _attachedProcessName = "";
     private string _statusMessage = Loc.T("status_waiting");
+    private IntPtr _cachedTargetHwnd;
+    private int _cachedTargetPid;
 
     private int _lastExplorerPid;
     private readonly List<DateTime> _explorerRestarts = new();
@@ -312,31 +320,44 @@ public sealed class HookInjectorService : IDisposable
         catch { }
     }
 
-    private static bool IsProcessWindowHung(int pid)
+    private bool IsProcessWindowHung(int pid)
     {
-        IntPtr coreHwnd = IntPtr.Zero;
-        IntPtr fallbackHwnd = IntPtr.Zero;
-        var clsBuf = new char[128];
         try
         {
-            EnumWindows((hWnd, _) =>
+            IntPtr targetHwnd = IntPtr.Zero;
+            if (_cachedTargetPid == pid && _cachedTargetHwnd != IntPtr.Zero && IsWindow(_cachedTargetHwnd))
             {
-                GetWindowThreadProcessId(hWnd, out uint winPid);
-                if (winPid == (uint)pid)
-                {
-                    int len = GetClassNameW(hWnd, clsBuf, clsBuf.Length);
-                    string cls = len > 0 ? new string(clsBuf, 0, len) : "";
-                    if (cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase) || IsWindowVisible(hWnd))
-                    {
-                        coreHwnd = hWnd;
-                        return false;
-                    }
-                    if (fallbackHwnd == IntPtr.Zero) fallbackHwnd = hWnd;
-                }
-                return true;
-            }, IntPtr.Zero);
+                GetWindowThreadProcessId(_cachedTargetHwnd, out uint cachedPid);
+                if (cachedPid == (uint)pid) targetHwnd = _cachedTargetHwnd;
+            }
 
-            IntPtr targetHwnd = coreHwnd != IntPtr.Zero ? coreHwnd : fallbackHwnd;
+            if (targetHwnd == IntPtr.Zero)
+            {
+                IntPtr coreHwnd = IntPtr.Zero;
+                IntPtr fallbackHwnd = IntPtr.Zero;
+                var clsBuf = new char[128];
+                EnumWindows((hWnd, _) =>
+                {
+                    GetWindowThreadProcessId(hWnd, out uint winPid);
+                    if (winPid == (uint)pid)
+                    {
+                        int len = GetClassNameW(hWnd, clsBuf, clsBuf.Length);
+                        string cls = len > 0 ? new string(clsBuf, 0, len) : "";
+                        if (cls.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase) || IsWindowVisible(hWnd))
+                        {
+                            coreHwnd = hWnd;
+                            return false;
+                        }
+                        if (fallbackHwnd == IntPtr.Zero) fallbackHwnd = hWnd;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+
+                targetHwnd = coreHwnd != IntPtr.Zero ? coreHwnd : fallbackHwnd;
+                _cachedTargetHwnd = targetHwnd;
+                _cachedTargetPid = pid;
+            }
+
             if (targetHwnd == IntPtr.Zero) return false;
             if (IsHungAppWindow(targetHwnd)) return true;
 
@@ -355,6 +376,13 @@ public sealed class HookInjectorService : IDisposable
     {
         try
         {
+            IntPtr trayHwnd = FindWindowW("Shell_TrayWnd", null);
+            if (trayHwnd != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(trayHwnd, out uint trayPid);
+                if (trayPid != 0) return (int)trayPid;
+            }
+
             var procs = Process.GetProcessesByName("explorer");
             int pid = 0;
             foreach (var p in procs)
