@@ -17,7 +17,7 @@ public static class Loc
 
     private const string EditionRange = "21H2-23H2";
     private const string ShellProcName = "ShellExperienceHost";
-    private const string EditionVer = "11.22631.2612.2727";
+    private const string EditionVer = UpdateService.CurrentVersion;
 
     private static string _lang = DetectDefaultLanguage();
     public static string CurrentLanguage => _lang;
@@ -127,7 +127,7 @@ public static class Loc
         "upd_cross_fmt" => "检测到适用于当前系统的版本：{0}（{1}）",
         "upd_cross_no_ver_fmt" => "检测到适用于当前系统的版本：{0}",
         "upd_unsupported_os" => "兼容表中暂未收录当前 Windows 版本，请前往 Releases 页面查看",
-        "upd_error_fmt" => "检查更新失败：{0}",
+        "upd_error_fmt" => "无法检查更新（{0}）",
         "upd_notify_title" => "WinControlBar 发现新版本",
         "upd_notify_body" => "检测到新版本 {0}，打开主界面即可直接下载安装包。",
         "upd_notify_cross_title" => "WinControlBar 检测到适配版本",
@@ -291,7 +291,7 @@ public static class Loc
         "st_reset_cfg" => "重置为默认配置",
         "st_exit" => "退出程序",
         "st_about_title" => "关于 WinControlBar",
-        "st_about_ver" => "版本 11.22631.2612.2727 · 适用于 Windows 11 21H2-23H2",
+        "st_about_ver" => $"版本 {EditionVer} · 适用于 Windows 11 {EditionRange}",
         "st_license_sub" => "GNU 通用公共许可证第 3 版",
         "st_license_body" => "本软件为自由软件，您可以在自由软件基金会发布的 GNU 通用公共许可证第 3 版（GPL-3.0）或任何更高版本的条款下重新分发和/或修改它。",
         "st_copyright_title" => "版权",
@@ -353,7 +353,7 @@ public static class Loc
         "upd_cross_fmt" => "Matching edition for your Windows: {0} ({1})",
         "upd_cross_no_ver_fmt" => "Matching edition for your Windows: {0}",
         "upd_unsupported_os" => "Your Windows build is not listed in the compatibility table yet. Check the Releases page.",
-        "upd_error_fmt" => "Update check failed: {0}",
+        "upd_error_fmt" => "Unable to check for updates ({0})",
         "upd_notify_title" => "WinControlBar Update Available",
         "upd_notify_body" => "Version {0} is available. Open WinControlBar to download the installer.",
         "upd_notify_cross_title" => "WinControlBar Matching Edition Found",
@@ -517,7 +517,7 @@ public static class Loc
         "st_reset_cfg" => "Reset Defaults",
         "st_exit" => "Exit",
         "st_about_title" => "About WinControlBar",
-        "st_about_ver" => "Version 11.22631.2612.2727 · For Windows 11 21H2–23H2",
+        "st_about_ver" => $"Version {EditionVer} · For Windows 11 {EditionRange}",
         "st_license_sub" => "GNU General Public License v3.0",
         "st_license_body" => "This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.",
         "st_copyright_title" => "Copyright",

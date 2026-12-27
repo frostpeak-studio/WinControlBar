@@ -1373,7 +1373,7 @@ public:
             CreateDirectoryW(g_dataDir.c_str(), nullptr);
 
             m_myEpoch = s_activeHookEpoch.fetch_add(1) + 1;
-            LogLineW(L"WinControlBar.Hook v11.26300.2612.2805 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
+            LogLineW(L"WinControlBar.Hook v11.26300.2612.2809 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
                      L" epoch=" + std::to_wstring(m_myEpoch));
 
             if (!m_vts || !m_diag) return E_FAIL;

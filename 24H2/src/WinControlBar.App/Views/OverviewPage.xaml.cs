@@ -32,6 +32,7 @@ public sealed class PreviewTileItem
 public sealed partial class OverviewPage : Page
 {
     private readonly ObservableCollection<PreviewTileItem> _previewItems = new();
+    private readonly ObservableCollection<PreviewTileItem> _footerPreviewItems = new();
     private readonly ObservableCollection<PreviewTileItem> _folderPreviewItems = new();
     private string? _openFolderId;
     private bool _initializing;
@@ -42,6 +43,7 @@ public sealed partial class OverviewPage : Page
     {
         InitializeComponent();
         PreviewGridView.ItemsSource = _previewItems;
+        PreviewFooterListView.ItemsSource = _footerPreviewItems;
         FolderPreviewListView.ItemsSource = _folderPreviewItems;
         Loaded += OverviewPage_Loaded;
         Unloaded += OverviewPage_Unloaded;
@@ -313,20 +315,20 @@ public sealed partial class OverviewPage : Page
         foreach (var tile in allTiles) AddNative(tile.Id);
         foreach (var act in customById.Values) AddCustom(act.Id);
 
-        PreviewFooterPanel.Children.Clear();
+        _footerPreviewItems.Clear();
         if (cfg.Enabled)
         {
             foreach (var act in cfg.CustomActions.Where(a => a.Enabled && a.ActionType != "folder" && string.IsNullOrEmpty(a.FolderId) && a.Placement == "footer"))
             {
-                var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-                sp.Children.Add(IconService.CreateIconElement(act.Glyph, act.IconDarkPath, act.IconLightPath, ActualTheme, 13));
-                sp.Children.Add(new TextBlock { Text = Loc.ResolveActionDisplayTitle(act), FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
-                PreviewFooterPanel.Children.Add(new Button
+                string? imgPath = IconService.ResolveThemeIconPath(act.IconDarkPath, act.IconLightPath, ActualTheme);
+                _footerPreviewItems.Add(new PreviewTileItem
                 {
-                    Height = 30,
-                    Padding = new Thickness(8, 0, 8, 0),
-                    Content = sp,
-                    IsHitTestVisible = false
+                    Id = act.Id,
+                    Title = Loc.ResolveActionDisplayTitle(act),
+                    Glyph = act.Glyph,
+                    CustomImageSource = imgPath != null ? new BitmapImage(new Uri(imgPath)) : null,
+                    IsCustom = true,
+                    IsFolder = false
                 });
             }
         }
@@ -397,6 +399,41 @@ public sealed partial class OverviewPage : Page
     {
         _openFolderId = null;
         BuildFolderPreview();
+    }
+
+    private void PreviewFooterListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        try
+        {
+            _savingOrder = true;
+            var all = App.Config.Current.CustomActions;
+            var newOrderIds = _footerPreviewItems.Select(x => x.Id).ToList();
+            var idSet = new HashSet<string>(newOrderIds, StringComparer.OrdinalIgnoreCase);
+            var byId = all.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
+
+            var reordered = new List<Models.CustomActionItem>(all.Count);
+            int nextSlot = 0;
+            foreach (var item in all)
+            {
+                if (idSet.Contains(item.Id))
+                {
+                    if (nextSlot < newOrderIds.Count && byId.TryGetValue(newOrderIds[nextSlot++], out var replacement))
+                    {
+                        reordered.Add(replacement);
+                    }
+                }
+                else
+                {
+                    reordered.Add(item);
+                }
+            }
+            App.Config.Current.CustomActions = reordered;
+            App.Config.Save();
+        }
+        finally
+        {
+            _savingOrder = false;
+        }
     }
 
     private void FolderPreviewListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)

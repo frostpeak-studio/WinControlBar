@@ -813,10 +813,16 @@ public sealed partial class CustomActionsPage : Page
             FoldersListPanel.Children.Add(BuildFolderExpander(folder, children));
         }
 
-        foreach (var act in list)
+        var topLevel = list.Where(a =>
+            !string.Equals(a.ActionType, "folder", StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrEmpty(a.FolderId) || !folderIds.Contains(a.FolderId))).ToList();
+
+        foreach (var act in topLevel.Where(a => !string.Equals(a.Placement, "footer", StringComparison.OrdinalIgnoreCase)))
         {
-            if (string.Equals(act.ActionType, "folder", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.IsNullOrEmpty(act.FolderId) && folderIds.Contains(act.FolderId)) continue;
+            ActionsListPanel.Children.Add(BuildActionCard(act, inFolder: false));
+        }
+        foreach (var act in topLevel.Where(a => string.Equals(a.Placement, "footer", StringComparison.OrdinalIgnoreCase)))
+        {
             ActionsListPanel.Children.Add(BuildActionCard(act, inFolder: false));
         }
     }
@@ -1078,6 +1084,7 @@ public sealed partial class CustomActionsPage : Page
                 }
                 act.Placement = wantFooter ? "footer" : "tile";
                 App.Config.Save();
+                Populate();
             };
             Grid.SetColumn(placementCombo, colIdx++);
             optRow.Children.Add(placementCombo);

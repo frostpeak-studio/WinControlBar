@@ -10,8 +10,41 @@ public sealed class HookInjectorService : IDisposable
     private const uint WM_NULL = 0x0000;
     private const uint SMTO_BLOCK = 0x0001;
     private const uint SMTO_ABORTIFHUNG = 0x0002;
+    private const uint DEVICE_NOTIFY_CALLBACK = 2;
+    private const uint PBT_APMSUSPEND = 0x0004;
+    private const uint PBT_APMRESUMESUSPEND = 0x0007;
+    private const uint PBT_APMRESUMEAUTOMATIC = 0x0012;
+    private const uint DESKTOP_READOBJECTS = 0x0001;
+    private const int UOI_NAME = 2;
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    {
+        public DeviceNotifyCallbackRoutine Callback;
+        public IntPtr Context;
+    }
+
+    [DllImport("powrprof.dll")]
+    private static extern uint PowerRegisterSuspendResumeNotification(
+        uint flags,
+        ref DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS recipient,
+        out IntPtr registrationHandle);
+
+    [DllImport("powrprof.dll")]
+    private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr hDesktop);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetUserObjectInformationW(
+        IntPtr hObj, int nIndex, [Out] char[] pvInfo, uint nLength, out uint lpnLengthNeeded);
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -62,7 +95,14 @@ public sealed class HookInjectorService : IDisposable
     private bool _suppressCrashCheck;
     private bool _detached;
     private int _consecutiveHangCount;
+    private int _consecutiveAttachFailures;
+    private int _diagSeq;
     private DateTime _lastHangResetUtc = DateTime.MinValue;
+    private DateTime _lastResumeUtc = DateTime.MinValue;
+    private volatile bool _isPowerSuspended;
+    private bool _wasSessionLocked;
+    private IntPtr _powerNotifyHandle;
+    private DeviceNotifyCallbackRoutine? _powerCallbackKeepAlive;
 
     public bool IsConnected => _attachedPid > 0;
     public int AttachedPid => _attachedPid;
@@ -77,6 +117,112 @@ public sealed class HookInjectorService : IDisposable
         _configService = configService;
         _lastExplorerPid = GetExplorerPid();
         Loc.LanguageChanged += RefreshLocalizedStatus;
+        RegisterPowerNotifications();
+    }
+
+    private void RegisterPowerNotifications()
+    {
+        try
+        {
+            _powerCallbackKeepAlive = OnPowerEvent;
+            var param = new DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+            {
+                Callback = _powerCallbackKeepAlive,
+                Context = IntPtr.Zero
+            };
+            PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ref param, out _powerNotifyHandle);
+        }
+        catch { }
+    }
+
+    private uint OnPowerEvent(IntPtr context, uint type, IntPtr setting)
+    {
+        if (type == PBT_APMSUSPEND)
+        {
+            _isPowerSuspended = true;
+            _consecutiveHangCount = 0;
+            _consecutiveAttachFailures = 0;
+        }
+        else if (type == PBT_APMRESUMEAUTOMATIC || type == PBT_APMRESUMESUSPEND)
+        {
+            _isPowerSuspended = false;
+            _lastResumeUtc = DateTime.UtcNow;
+            _consecutiveHangCount = 0;
+            _consecutiveAttachFailures = 0;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(2500, _cts.Token);
+                    if (_detached || _isPowerSuspended || IsSessionLocked()) return;
+                    if (_attachedPid > 0)
+                    {
+                        bool alive = false;
+                        try
+                        {
+                            using var p = Process.GetProcessById(_attachedPid);
+                            alive = !p.HasExited;
+                        }
+                        catch { }
+                        if (alive)
+                        {
+                            _configService.SignalHookReload();
+                            return;
+                        }
+                        _attachedPid = 0;
+                        _attachedProcessName = "";
+                    }
+                    TryAttach();
+                }
+                catch { }
+            });
+        }
+        return 0;
+    }
+
+    private static bool IsSessionLocked()
+    {
+        IntPtr hDesk = IntPtr.Zero;
+        try
+        {
+            hDesk = OpenInputDesktop(0, false, DESKTOP_READOBJECTS);
+            if (hDesk == IntPtr.Zero) return true;
+            var buf = new char[64];
+            if (GetUserObjectInformationW(hDesk, UOI_NAME, buf, (uint)(buf.Length * 2), out uint needed) && needed >= 2)
+            {
+                int chars = (int)(needed / 2);
+                string name = new string(buf, 0, Math.Min(chars, buf.Length)).TrimEnd('\0');
+                return !string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase);
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (hDesk != IntPtr.Zero) CloseDesktop(hDesk);
+        }
+    }
+
+    private static bool IsProcessSuspended(Process p)
+    {
+        try
+        {
+            var threads = p.Threads;
+            if (threads.Count == 0) return false;
+            foreach (ProcessThread t in threads)
+            {
+                if (t.ThreadState != System.Diagnostics.ThreadState.Wait || t.WaitReason != ThreadWaitReason.Suspended)
+                    return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public string HookDllPath => Path.Combine(AppContext.BaseDirectory, "WinControlBar.Hook.dll");
@@ -178,22 +324,48 @@ public sealed class HookInjectorService : IDisposable
         {
             while (await _timer.WaitForNextTickAsync(_cts.Token))
             {
+                if (_isPowerSuspended)
+                {
+                    _consecutiveHangCount = 0;
+                    continue;
+                }
+
+                bool locked = IsSessionLocked();
+                if (locked)
+                {
+                    _wasSessionLocked = true;
+                    _consecutiveHangCount = 0;
+                    continue;
+                }
+                if (_wasSessionLocked)
+                {
+                    _wasSessionLocked = false;
+                    _lastResumeUtc = DateTime.UtcNow;
+                    _consecutiveHangCount = 0;
+                    _consecutiveAttachFailures = 0;
+                    if (_attachedPid > 0) _configService.SignalHookReload();
+                }
+
                 CheckExplorerCrashGuard();
                 if (_detached) continue;
 
                 if (_attachedPid > 0)
                 {
                     bool alive = false;
+                    bool suspended = false;
                     try
                     {
                         using var p = Process.GetProcessById(_attachedPid);
                         alive = !p.HasExited;
+                        if (alive) suspended = IsProcessSuspended(p);
                     }
                     catch { }
 
                     if (alive)
                     {
+                        bool inResumeGrace = (DateTime.UtcNow - _lastResumeUtc).TotalSeconds < 15.0;
                         if (_configService.Current.Enabled && !_suppressCrashCheck &&
+                            !suspended && !inResumeGrace &&
                             (DateTime.UtcNow - _lastHangResetUtc).TotalSeconds >= 15.0 &&
                             IsProcessWindowHung(_attachedPid))
                         {
@@ -217,7 +389,23 @@ public sealed class HookInjectorService : IDisposable
                     _attachedProcessName = "";
                     UpdateStatus(Loc.T("status_restarting"));
                 }
-                TryAttach();
+
+                if (!TryAttach())
+                {
+                    _consecutiveAttachFailures++;
+                    if (_configService.Current.Enabled && !_suppressCrashCheck &&
+                        _consecutiveAttachFailures >= 3 &&
+                        (DateTime.UtcNow - _lastHangResetUtc).TotalSeconds >= 30.0)
+                    {
+                        _consecutiveAttachFailures = 0;
+                        _lastHangResetUtc = DateTime.UtcNow;
+                        await ResetAndReconnectAsync();
+                    }
+                }
+                else
+                {
+                    _consecutiveAttachFailures = 0;
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -239,6 +427,7 @@ public sealed class HookInjectorService : IDisposable
         }
 
         if (_attachedPid == target.Id) return true;
+        if (IsProcessSuspended(target)) return false;
 
         try
         {
@@ -403,13 +592,18 @@ public sealed class HookInjectorService : IDisposable
     {
         try
         {
+            int mySession = Process.GetCurrentProcess().SessionId;
             var procs = Process.GetProcessesByName(name);
             Process? chosen = null;
             foreach (var p in procs)
             {
                 try
                 {
-                    if (chosen == null && !p.HasExited) { chosen = p; continue; }
+                    if (chosen == null && !p.HasExited && p.SessionId == mySession)
+                    {
+                        chosen = p;
+                        continue;
+                    }
                 }
                 catch { }
                 p.Dispose();
@@ -429,6 +623,11 @@ public sealed class HookInjectorService : IDisposable
     public void Dispose()
     {
         Loc.LanguageChanged -= RefreshLocalizedStatus;
+        if (_powerNotifyHandle != IntPtr.Zero)
+        {
+            try { PowerUnregisterSuspendResumeNotification(_powerNotifyHandle); } catch { }
+            _powerNotifyHandle = IntPtr.Zero;
+        }
         _cts.Cancel();
         _timer.Dispose();
         _cts.Dispose();

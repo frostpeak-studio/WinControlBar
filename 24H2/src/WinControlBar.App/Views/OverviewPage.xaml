@@ -223,8 +223,52 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel x:Name="PreviewFooterPanel" Grid.Column="0"
-                                                Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+                                    <ListView x:Name="PreviewFooterListView" Grid.Column="0"
+                                              SelectionMode="None"
+                                              CanDragItems="True"
+                                              CanReorderItems="True"
+                                              AllowDrop="True"
+                                              DragItemsCompleted="PreviewFooterListView_DragItemsCompleted"
+                                              VerticalAlignment="Center"
+                                              ScrollViewer.HorizontalScrollMode="Disabled"
+                                              ScrollViewer.VerticalScrollMode="Disabled"
+                                              ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                                              ScrollViewer.VerticalScrollBarVisibility="Hidden">
+                                        <ListView.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <ItemsStackPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ListView.ItemsPanel>
+                                        <ListView.ItemContainerStyle>
+                                            <Style TargetType="ListViewItem">
+                                                <Setter Property="Margin" Value="0,0,6,0" />
+                                                <Setter Property="Padding" Value="0" />
+                                                <Setter Property="MinWidth" Value="0" />
+                                                <Setter Property="MinHeight" Value="0" />
+                                            </Style>
+                                        </ListView.ItemContainerStyle>
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Height="30" Padding="8,0,8,0" CornerRadius="4"
+                                                        Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                        BorderThickness="1">
+                                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                        <Grid>
+                                                            <FontIcon Glyph="{Binding Glyph}" FontSize="13"
+                                                                      Visibility="{Binding GlyphVisibility}"
+                                                                      VerticalAlignment="Center" />
+                                                            <Image Source="{Binding CustomImageSource}" Width="13" Height="13"
+                                                                   Visibility="{Binding ImageVisibility}"
+                                                                   VerticalAlignment="Center" />
+                                                        </Grid>
+                                                        <TextBlock Text="{Binding Title}" FontSize="11"
+                                                                   VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
                                     <Button Grid.Column="1" Width="34" Height="34" Padding="0"
                                             Background="Transparent" BorderThickness="0" IsHitTestVisible="False">
                                         <FontIcon Glyph="&#xE713;" FontSize="15" />

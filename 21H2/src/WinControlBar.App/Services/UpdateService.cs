@@ -43,7 +43,7 @@ public sealed class UpdateCheckResult
 public sealed class UpdateService
 {
     public const string CurrentTag = "21H2";
-    public const string CurrentVersion = "11.22631.2612.2727";
+    public const string CurrentVersion = "11.22631.2612.2809";
     public const uint MinSupportedBuild = 22000;
     public const uint MaxSupportedBuild = 26099;
 
@@ -176,13 +176,7 @@ public sealed class UpdateService
             string targetTag = matched.Tag.Trim();
             bool isCrossEdition = !string.Equals(targetTag, CurrentTag, StringComparison.OrdinalIgnoreCase);
 
-            using var resp = await Http.GetAsync(ReleasesListApiUrl);
-            if (!resp.IsSuccessStatusCode)
-            {
-                throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
-            }
-
-            string json = await resp.Content.ReadAsStringAsync();
+            string json = await GetStringWithRetryAsync(ReleasesListApiUrl);
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.ValueKind != JsonValueKind.Array)
             {
@@ -320,7 +314,7 @@ public sealed class UpdateService
             LastResult = new UpdateCheckResult
             {
                 State = UpdateCheckState.Error,
-                ErrorMessage = ex.Message,
+                ErrorMessage = FormatFriendlyErrorCode(ex),
                 ReleaseUrl = ReleasesPageUrl,
                 CheckedUtc = LastResult.CheckedUtc
             };
@@ -333,6 +327,57 @@ public sealed class UpdateService
         }
     }
 
+    private static string FormatFriendlyErrorCode(Exception ex)
+    {
+        if (ex is HttpRequestException hre && hre.StatusCode.HasValue)
+            return ((int)hre.StatusCode.Value).ToString();
+        if (ex is TaskCanceledException or TimeoutException)
+            return "TIMEOUT";
+        if (ex is HttpRequestException)
+            return "NET";
+        return "ERR";
+    }
+
+    private static bool IsTransientStatus(System.Net.HttpStatusCode code)
+    {
+        int n = (int)code;
+        return n == 408 || n == 429 || (n >= 500 && n <= 599);
+    }
+
+    private static async Task<string> GetStringWithRetryAsync(string url, int maxAttempts = 3)
+    {
+        Exception? lastEx = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                using var resp = await Http.GetAsync(url);
+                if (resp.IsSuccessStatusCode)
+                {
+                    return await resp.Content.ReadAsStringAsync();
+                }
+
+                lastEx = new HttpRequestException($"HTTP {(int)resp.StatusCode}", null, resp.StatusCode);
+                if (!IsTransientStatus(resp.StatusCode) || attempt == maxAttempts)
+                {
+                    throw lastEx;
+                }
+            }
+            catch (HttpRequestException ex) when (attempt < maxAttempts && (!ex.StatusCode.HasValue || IsTransientStatus(ex.StatusCode.Value)))
+            {
+                lastEx = ex;
+            }
+            catch (TaskCanceledException ex) when (attempt < maxAttempts)
+            {
+                lastEx = ex;
+            }
+
+            await Task.Delay(attempt == 1 ? 400 : 900);
+        }
+
+        throw lastEx ?? new HttpRequestException("Request failed");
+    }
+
     private static bool TagMatchesEdition(string releaseTag, string editionTag)
     {
         if (string.IsNullOrWhiteSpace(releaseTag) || string.IsNullOrWhiteSpace(editionTag)) return false;
@@ -341,12 +386,7 @@ public sealed class UpdateService
 
     private async Task<List<CompatibilityEntry>> FetchCompatibilityTableAsync()
     {
-        using var resp = await Http.GetAsync(CompatTableUrl);
-        if (!resp.IsSuccessStatusCode)
-        {
-            throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
-        }
-        string json = await resp.Content.ReadAsStringAsync();
+        string json = await GetStringWithRetryAsync(CompatTableUrl);
         var parsed = JsonSerializer.Deserialize<List<CompatibilityEntry>>(json);
         if (parsed is not { Count: > 0 })
         {
