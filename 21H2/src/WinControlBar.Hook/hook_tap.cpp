@@ -89,6 +89,7 @@ static std::atomic<long> g_refCount{ 0 };
 static std::atomic<bool> g_clampEnabled{ true };
 static std::atomic<bool> g_rememberScrollPos{ false };
 static std::atomic<bool> g_ccVisible{ true };
+static std::atomic<bool> g_dismissingCc{ false };
 static std::mutex g_ccHiddenMutex;
 static void (*g_onCcHidden)(void*) = nullptr;
 static void* g_onCcHiddenCtx = nullptr;
@@ -424,6 +425,7 @@ static void EnsureControlCenterSubclassed() {
 }
 
 static void DismissControlCenter() {
+    g_dismissingCc.store(true, std::memory_order_release);
     INPUT inputs[2]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_ESCAPE;
@@ -1179,7 +1181,11 @@ static void ExecuteCustomAction(const CustomActionConfig& act) {
             ExecuteWebhook(target, whMethod, whHeaders, whBody);
         } else if (type == L"uri") {
             if (!target.empty()) {
-                ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                if (_wcsicmp(target.c_str(), L"ms-screenclip:?clippingMode=Fullscreen") == 0) {
+                    ExecuteHotkeySequence(L"Win+PrtSc");
+                } else {
+                    ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
             }
         } else if (type == L"exe") {
             std::wstring file, params;
@@ -1373,7 +1379,7 @@ public:
             CreateDirectoryW(g_dataDir.c_str(), nullptr);
 
             m_myEpoch = s_activeHookEpoch.fetch_add(1) + 1;
-            LogLineW(L"WinControlBar.Hook v11.22631.2612.2809 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
+            LogLineW(L"WinControlBar.Hook v11.22631.2701.0100 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
                      L" epoch=" + std::to_wstring(m_myEpoch));
 
             if (!m_vts || !m_diag) return E_FAIL;
@@ -1388,14 +1394,23 @@ public:
                     auto* self = static_cast<WinControlBarHook*>(ctx);
                     if (self->m_stop.load() || self->m_myEpoch != s_activeHookEpoch.load()) return;
                     if (!self->m_dispatcher) return;
-                    try {
-                        self->m_dispatcher.RunAsync(wuc::CoreDispatcherPriority::Normal, [self]() {
-                            self->CloseCustomFolderL2OnUI();
-                            if (!g_rememberScrollPos.load()) {
-                                self->ResetScrollToTopOnUI();
-                            }
-                        });
-                    } catch (...) {}
+
+                    std::thread([self]() {
+                        Sleep(220);
+                        if (self->m_stop.load() || self->m_myEpoch != s_activeHookEpoch.load()) return;
+                        if (g_ccVisible.load(std::memory_order_relaxed)) return;
+                        auto disp = self->m_dispatcher;
+                        if (!disp) return;
+                        try {
+                            disp.RunAsync(wuc::CoreDispatcherPriority::Normal, [self]() {
+                                if (g_ccVisible.load(std::memory_order_relaxed)) return;
+                                self->CloseCustomFolderL2OnUI();
+                                if (!g_rememberScrollPos.load()) {
+                                    self->ResetScrollToTopOnUI();
+                                }
+                            });
+                        } catch (...) {}
+                    }).detach();
                 };
             }
 
@@ -2124,9 +2139,6 @@ private:
                         true);
 
                     rowBtn.Click([this, child](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-                        if (child.closeBeforeExecute) {
-                            CloseCustomFolderL2OnUI();
-                        }
                         ExecuteCustomAction(child);
                     });
 
@@ -2221,15 +2233,11 @@ private:
                     l2FooterActionTb.Text(GetStatefulBuiltinLabel(primaryAct.target, nextOn, lang));
                     RefreshAllStatefulVisuals();
                     if (primaryAct.closeBeforeExecute) {
-                        CloseCustomFolderL2OnUI();
                         std::thread([]() { DismissControlCenter(); }).detach();
                     }
                 });
             } else {
                 footActBtn.Click([this, primaryAct](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-                    if (primaryAct.closeBeforeExecute) {
-                        CloseCustomFolderL2OnUI();
-                    }
                     ExecuteCustomAction(primaryAct);
                 });
             }
@@ -2289,7 +2297,6 @@ private:
 
         std::wstring openFolderId = folder.id;
         gearBtn.Click([this, openFolderId](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-            CloseCustomFolderL2OnUI();
             std::thread([openFolderId]() {
                 DismissControlCenter();
                 std::wstring dir = g_dataDir.empty() ? GetDefaultDataDir() : g_dataDir;
@@ -2356,6 +2363,9 @@ private:
 
         panel.PreviewKeyDown([this](wf::IInspectable const&, wux::Input::KeyRoutedEventArgs const& e) {
             if (e.Key() == winrt::Windows::System::VirtualKey::Escape) {
+                if (g_dismissingCc.exchange(false, std::memory_order_acq_rel)) {
+                    return;
+                }
                 e.Handled(true);
                 CloseCustomFolderL2OnUI(true);
             }

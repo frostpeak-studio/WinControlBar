@@ -123,7 +123,7 @@
                     BorderThickness="1" CornerRadius="8" Padding="18,14">
                 <StackPanel Spacing="4">
                     <TextBlock x:Name="AboutTitleText" Text="关于 WinControlBar" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBlock x:Name="AboutVerText" Text="版本 11.22631.2612.2809 · 适用于 Windows 11 21H2-23H2"
+                    <TextBlock x:Name="AboutVerText" Text="版本 11.22631.2701.0100 · 适用于 Windows 11 21H2-23H2"
                                FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
