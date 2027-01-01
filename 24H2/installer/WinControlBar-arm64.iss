@@ -1,5 +1,5 @@
 #define MyAppName "WinControlBar"
-#define MyAppVersion "11.26300.2612.2809"
+#define MyAppVersion "11.26300.2701.0200"
 #define MyAppPublisher "WinControlBar"
 #define MyAppExeName "WinControlBar.exe"
 #define PublishSrc "..\src\WinControlBar.App\bin\ARM64\Release\net10.0-windows10.0.22621.0\win-arm64\publish"

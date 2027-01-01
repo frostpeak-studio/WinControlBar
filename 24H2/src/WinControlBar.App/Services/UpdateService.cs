@@ -43,7 +43,7 @@ public sealed class UpdateCheckResult
 public sealed class UpdateService
 {
     public const string CurrentTag = "24H2";
-    public const string CurrentVersion = "11.26300.2612.2809";
+    public const string CurrentVersion = "11.26300.2701.0200";
     public const uint MinSupportedBuild = 26100;
     public const uint MaxSupportedBuild = 26399;
 

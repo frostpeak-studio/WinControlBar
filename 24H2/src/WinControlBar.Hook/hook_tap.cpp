@@ -89,8 +89,10 @@ static std::atomic<long> g_refCount{ 0 };
 static std::atomic<bool> g_clampEnabled{ true };
 static std::atomic<bool> g_rememberScrollPos{ false };
 static std::atomic<bool> g_ccVisible{ true };
+static std::atomic<bool> g_dismissingCc{ false };
 static std::mutex g_ccHiddenMutex;
 static void (*g_onCcHidden)(void*) = nullptr;
+static void (*g_onCcShown)(void*) = nullptr;
 static void* g_onCcHiddenCtx = nullptr;
 static HWND g_subclassedCcHwnd = nullptr;
 static constexpr UINT_PTR kCcSubclassId = 0x57434231;
@@ -358,7 +360,17 @@ static LRESULT CALLBACK ControlCenterSubclassProc(
         }
     } else if ((uMsg == WM_SHOWWINDOW && wParam != FALSE) ||
                (uMsg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)) {
-        g_ccVisible.store(true, std::memory_order_relaxed);
+        bool wasVis = g_ccVisible.exchange(true, std::memory_order_relaxed);
+        if (!wasVis && g_clampEnabled.load()) {
+            void (*cb)(void*) = nullptr;
+            void* ctx = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(g_ccHiddenMutex);
+                cb = g_onCcShown;
+                ctx = g_onCcHiddenCtx;
+            }
+            if (cb && ctx) cb(ctx);
+        }
     } else if ((uMsg == WM_SHOWWINDOW && wParam == FALSE) ||
                (uMsg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)) {
         g_ccVisible.store(false, std::memory_order_relaxed);
@@ -424,6 +436,7 @@ static void EnsureControlCenterSubclassed() {
 }
 
 static void DismissControlCenter() {
+    g_dismissingCc.store(true, std::memory_order_release);
     INPUT inputs[2]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_ESCAPE;
@@ -845,11 +858,35 @@ struct MonitorLabelEntry {
     std::wstring lastText;
 };
 
-static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& methodIn,
-                           const std::wstring& headersIn, const std::wstring& bodyIn) {
+struct WebhookHttpResult {
+    bool ok = false;
+    DWORD statusCode = 0;
+    std::string body;
+};
+
+static bool IsLocalOrLanHost(const std::wstring& hostIn) {
+    std::wstring h = hostIn;
+    for (auto& c : h) c = (wchar_t)towlower(c);
+    if (h == L"localhost" || h == L"::1" || h == L"[::1]") return true;
+    if (h.rfind(L"127.", 0) == 0 || h.rfind(L"10.", 0) == 0 || h.rfind(L"192.168.", 0) == 0) return true;
+    if (h.rfind(L"172.", 0) == 0) {
+        size_t dot = h.find(L'.', 4);
+        if (dot != std::wstring::npos) {
+            int oct = _wtoi(h.substr(4, dot - 4).c_str());
+            if (oct >= 16 && oct <= 31) return true;
+        }
+    }
+    if (h.size() > 6 && h.compare(h.size() - 6, 6, L".local") == 0) return true;
+    return false;
+}
+
+static WebhookHttpResult ExecuteWebhookWithResponse(const std::wstring& urlStr, const std::wstring& methodIn,
+                                                    const std::wstring& headersIn, const std::wstring& bodyIn,
+                                                    bool readBody) {
+    WebhookHttpResult res{};
     if (urlStr.empty()) {
         LogLine("Webhook skipped: empty URL");
-        return;
+        return res;
     }
     std::wstring method = methodIn.empty() ? L"POST" : methodIn;
     URL_COMPONENTS uc{};
@@ -866,11 +903,11 @@ static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& metho
 
     if (!WinHttpCrackUrl(urlStr.c_str(), (DWORD)urlStr.size(), 0, &uc)) {
         LogLineW(L"Webhook invalid URL: " + urlStr);
-        return;
+        return res;
     }
     if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
         LogLineW(L"Webhook unsupported scheme (HTTP/HTTPS only): " + urlStr);
-        return;
+        return res;
     }
 
     std::wstring fullPath = std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) +
@@ -879,19 +916,20 @@ static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& metho
     std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
     bool isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
 
-    HINTERNET hSession = WinHttpOpen(L"WinControlBar/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    DWORD accessType = IsLocalOrLanHost(host) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET hSession = WinHttpOpen(L"WinControlBar/1.0", accessType,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
         LogLine("Webhook WinHttpOpen failed");
-        return;
+        return res;
     }
-    WinHttpSetTimeouts(hSession, 5000, 5000, 10000, 10000);
+    WinHttpSetTimeouts(hSession, 5000, 5000, 8000, 8000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), uc.nPort, 0);
     if (!hConnect) {
         WinHttpCloseHandle(hSession);
         LogLineW(L"Webhook WinHttpConnect failed: " + host);
-        return;
+        return res;
     }
 
     DWORD reqFlags = isHttps ? WINHTTP_FLAG_SECURE : 0;
@@ -902,7 +940,7 @@ static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& metho
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
         LogLine("Webhook WinHttpOpenRequest failed");
-        return;
+        return res;
     }
 
     bool hasContentType = false;
@@ -938,6 +976,19 @@ static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& metho
         DWORD statusCode = 0, cbStatus = sizeof(statusCode);
         WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &cbStatus, WINHTTP_NO_HEADER_INDEX);
+        res.ok = true;
+        res.statusCode = statusCode;
+        if (readBody) {
+            constexpr size_t kMaxBody = 65536;
+            DWORD avail = 0;
+            while (res.body.size() < kMaxBody && WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+                DWORD toRead = (DWORD)(std::min)((size_t)avail, kMaxBody - res.body.size());
+                std::string chunk(toRead, '\0');
+                DWORD readBytes = 0;
+                if (!WinHttpReadData(hRequest, chunk.data(), toRead, &readBytes) || readBytes == 0) break;
+                res.body.append(chunk.data(), readBytes);
+            }
+        }
         LogLine("Webhook " + WideToUtf8(method) + " " + WideToUtf8(urlStr) + " -> HTTP " + std::to_string(statusCode));
     } else {
         LogLine("Webhook failed err=" + std::to_string(GetLastError()) + " url=" + WideToUtf8(urlStr));
@@ -946,6 +997,208 @@ static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& metho
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
+    return res;
+}
+
+static void ExecuteWebhook(const std::wstring& urlStr, const std::wstring& methodIn,
+                           const std::wstring& headersIn, const std::wstring& bodyIn) {
+    (void)ExecuteWebhookWithResponse(urlStr, methodIn, headersIn, bodyIn, false);
+}
+
+static std::string TrimAsciiStr(const std::string& s) {
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+    return s.substr(a, b - a);
+}
+
+static std::string ToLowerAsciiStr(std::string s) {
+    for (auto& c : s) {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    }
+    return s;
+}
+
+static bool ExtractJsonFieldValue(const std::string& json, const std::string& dottedKey, std::string& outVal) {
+    std::vector<std::string> parts;
+    {
+        std::stringstream ss(dottedKey);
+        std::string seg;
+        while (std::getline(ss, seg, '.')) {
+            seg = TrimAsciiStr(seg);
+            if (!seg.empty()) parts.push_back(seg);
+        }
+    }
+    if (parts.empty()) return false;
+
+    size_t pos = 0;
+    auto skipWs = [&]() {
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) pos++;
+    };
+    auto readStr = [&](std::string& out) -> bool {
+        skipWs();
+        if (pos >= json.size() || json[pos] != '"') return false;
+        pos++;
+        out.clear();
+        while (pos < json.size()) {
+            char c = json[pos++];
+            if (c == '"') return true;
+            if (c == '\\' && pos < json.size()) {
+                char e = json[pos++];
+                if (e == '"' || e == '\\' || e == '/') out.push_back(e);
+                else if (e == 'n') out.push_back('\n');
+                else if (e == 'r') out.push_back('\r');
+                else if (e == 't') out.push_back('\t');
+                else out.push_back(e);
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    };
+    std::function<void()> skipVal = [&]() {
+        skipWs();
+        if (pos >= json.size()) return;
+        char c = json[pos];
+        if (c == '"') {
+            std::string d;
+            readStr(d);
+        } else if (c == '{') {
+            pos++;
+            int depth = 1;
+            while (pos < json.size() && depth > 0) {
+                if (json[pos] == '"') { std::string d; readStr(d); }
+                else if (json[pos] == '{') { depth++; pos++; }
+                else if (json[pos] == '}') { depth--; pos++; }
+                else pos++;
+            }
+        } else if (c == '[') {
+            pos++;
+            int depth = 1;
+            while (pos < json.size() && depth > 0) {
+                if (json[pos] == '"') { std::string d; readStr(d); }
+                else if (json[pos] == '[') { depth++; pos++; }
+                else if (json[pos] == ']') { depth--; pos++; }
+                else pos++;
+            }
+        } else {
+            while (pos < json.size() && json[pos] != ',' && json[pos] != '}' && json[pos] != ']' &&
+                   json[pos] != ' ' && json[pos] != '\t' && json[pos] != '\r' && json[pos] != '\n') {
+                pos++;
+            }
+        }
+    };
+
+    for (size_t depthIdx = 0; depthIdx < parts.size(); ++depthIdx) {
+        skipWs();
+        if (pos >= json.size() || json[pos] != '{') return false;
+        pos++;
+        bool found = false;
+        while (pos < json.size()) {
+            skipWs();
+            if (pos < json.size() && json[pos] == '}') { pos++; break; }
+            std::string k;
+            if (!readStr(k)) return false;
+            skipWs();
+            if (pos >= json.size() || json[pos] != ':') return false;
+            pos++;
+            skipWs();
+            if (k == parts[depthIdx]) {
+                found = true;
+                if (depthIdx + 1 == parts.size()) {
+                    if (pos < json.size() && json[pos] == '"') {
+                        return readStr(outVal);
+                    }
+                    size_t start = pos;
+                    while (pos < json.size() && json[pos] != ',' && json[pos] != '}' && json[pos] != ']' &&
+                           json[pos] != ' ' && json[pos] != '\t' && json[pos] != '\r' && json[pos] != '\n') {
+                        pos++;
+                    }
+                    outVal = json.substr(start, pos - start);
+                    return !outVal.empty();
+                }
+                break;
+            } else {
+                skipVal();
+                skipWs();
+                if (pos < json.size() && json[pos] == ',') pos++;
+            }
+        }
+        if (!found) return false;
+    }
+    return false;
+}
+
+static bool EvaluateWebhookMatch(const WebhookHttpResult& res, const std::wstring& matchTypeW, const std::wstring& matchValW) {
+    if (!res.ok) return false;
+    std::string mtype = ToLowerAsciiStr(TrimAsciiStr(WideToUtf8(matchTypeW)));
+    std::string mval = WideToUtf8(matchValW);
+    std::string mvalTrim = TrimAsciiStr(mval);
+
+    if (mtype == "status_code") {
+        std::string codeStr = std::to_string(res.statusCode);
+        if (mvalTrim.empty()) return res.statusCode >= 200 && res.statusCode < 300;
+        return codeStr == mvalTrim;
+    }
+    if (mtype == "equals") {
+        return TrimAsciiStr(res.body) == mvalTrim;
+    }
+    if (mtype == "not_contains") {
+        if (mval.empty()) return false;
+        return res.body.find(mval) == std::string::npos;
+    }
+    if (mtype == "json_field") {
+        size_t eq = mval.find('=');
+        std::string keyPath = TrimAsciiStr(eq == std::string::npos ? mval : mval.substr(0, eq));
+        std::string actual;
+        if (!ExtractJsonFieldValue(res.body, keyPath, actual)) return false;
+        if (eq == std::string::npos) {
+            std::string lo = ToLowerAsciiStr(TrimAsciiStr(actual));
+            return lo == "true" || lo == "1" || lo == "on" || lo == "yes";
+        }
+        std::string expected = TrimAsciiStr(mval.substr(eq + 1));
+        if (expected.size() >= 2 && expected.front() == '"' && expected.back() == '"') {
+            expected = expected.substr(1, expected.size() - 2);
+        }
+        std::string actLo = ToLowerAsciiStr(TrimAsciiStr(actual));
+        std::string expLo = ToLowerAsciiStr(expected);
+        if (expLo == "true" || expLo == "false") return actLo == expLo;
+        return TrimAsciiStr(actual) == expected;
+    }
+
+    if (mval.empty()) return res.statusCode >= 200 && res.statusCode < 300;
+    return res.body.find(mval) != std::string::npos;
+}
+
+static std::mutex g_whStateMutex;
+static std::unordered_map<std::wstring, bool> g_whToggleStates;
+static std::unordered_map<std::wstring, ULONGLONG> g_whLastPollMs;
+static std::unordered_set<std::wstring> g_whPollingInFlight;
+
+static bool IsWebhookToggleAction(const CustomActionConfig& act) {
+    return act.actionType == L"webhook" && !act.webhookOffUrl.empty();
+}
+
+static bool IsFolderPrimaryWebhookToggle(const CustomActionConfig& act) {
+    return act.actionType == L"folder" && act.folderActionType == L"webhook" && !act.webhookOffUrl.empty();
+}
+
+static bool IsPollableWebhookSwitch(const CustomActionConfig& act) {
+    return act.enabled &&
+           (IsWebhookToggleAction(act) || IsFolderPrimaryWebhookToggle(act)) &&
+           !act.webhookStatusUrl.empty();
+}
+
+static bool QueryWebhookToggleActive(const std::wstring& id) {
+    std::lock_guard<std::mutex> lock(g_whStateMutex);
+    auto it = g_whToggleStates.find(id);
+    return it != g_whToggleStates.end() ? it->second : false;
+}
+
+static void SetWebhookToggleActive(const std::wstring& id, bool active) {
+    std::lock_guard<std::mutex> lock(g_whStateMutex);
+    g_whToggleStates[id] = active;
 }
 
 static WORD ParseKeyTokenToVk(const std::wstring& tokIn) {
@@ -1179,7 +1432,11 @@ static void ExecuteCustomAction(const CustomActionConfig& act) {
             ExecuteWebhook(target, whMethod, whHeaders, whBody);
         } else if (type == L"uri") {
             if (!target.empty()) {
-                ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                if (_wcsicmp(target.c_str(), L"ms-screenclip:?clippingMode=Fullscreen") == 0) {
+                    ExecuteHotkeySequence(L"Win+PrtSc");
+                } else {
+                    ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
             }
         } else if (type == L"exe") {
             std::wstring file, params;
@@ -1286,7 +1543,9 @@ class WinControlBarHook : public IObjectWithSite, public IVisualTreeServiceCallb
     std::vector<int> m_overlayTileSlots;
     std::vector<int> m_nativeTileSlots;
     std::vector<std::function<void()>> m_l1StatefulRefreshers;
+    std::vector<std::function<void()>> m_l2StatefulRefreshers;
     std::vector<std::function<void()>> m_footerStatefulRefreshers;
+    wux::DispatcherTimer m_whPollTimer{ nullptr };
     winrt::weak_ref<wuxc::GridView> m_trackedGvKeyTarget;
     winrt::event_token m_gvKeyToken{};
     bool m_hasGvKeyToken = false;
@@ -1300,6 +1559,7 @@ public:
             std::lock_guard<std::mutex> lock(g_ccHiddenMutex);
             if (g_onCcHiddenCtx == this) {
                 g_onCcHidden = nullptr;
+                g_onCcShown = nullptr;
                 g_onCcHiddenCtx = nullptr;
             }
         }
@@ -1341,6 +1601,10 @@ public:
                     }
                 }
                 m_stop.store(true);
+                if (m_whPollTimer) {
+                    try { m_whPollTimer.Stop(); } catch (...) {}
+                    m_whPollTimer = nullptr;
+                }
                 HideSoftwareOverlay();
                 if (m_hasOrigVecChangedToken && m_origItemsSource) {
                     if (auto obs = m_origItemsSource.try_as<wfc::IObservableVector<wf::IInspectable>>()) {
@@ -1373,7 +1637,7 @@ public:
             CreateDirectoryW(g_dataDir.c_str(), nullptr);
 
             m_myEpoch = s_activeHookEpoch.fetch_add(1) + 1;
-            LogLineW(L"WinControlBar.Hook v11.26300.2612.2809 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
+            LogLineW(L"WinControlBar.Hook v11.26300.2701.0200 attached! PID=" + std::to_wstring(GetCurrentProcessId()) +
                      L" epoch=" + std::to_wstring(m_myEpoch));
 
             if (!m_vts || !m_diag) return E_FAIL;
@@ -1388,12 +1652,33 @@ public:
                     auto* self = static_cast<WinControlBarHook*>(ctx);
                     if (self->m_stop.load() || self->m_myEpoch != s_activeHookEpoch.load()) return;
                     if (!self->m_dispatcher) return;
+
+                    std::thread([self]() {
+                        Sleep(220);
+                        if (self->m_stop.load() || self->m_myEpoch != s_activeHookEpoch.load()) return;
+                        if (g_ccVisible.load(std::memory_order_relaxed)) return;
+                        auto disp = self->m_dispatcher;
+                        if (!disp) return;
+                        try {
+                            disp.RunAsync(wuc::CoreDispatcherPriority::Normal, [self]() {
+                                if (g_ccVisible.load(std::memory_order_relaxed)) return;
+                                self->CloseCustomFolderL2OnUI();
+                                if (!g_rememberScrollPos.load()) {
+                                    self->ResetScrollToTopOnUI();
+                                }
+                            });
+                        } catch (...) {}
+                    }).detach();
+                };
+                g_onCcShown = [](void* ctx) {
+                    auto* self = static_cast<WinControlBarHook*>(ctx);
+                    if (self->m_stop.load() || self->m_myEpoch != s_activeHookEpoch.load()) return;
+                    auto disp = self->m_dispatcher;
+                    if (!disp) return;
                     try {
-                        self->m_dispatcher.RunAsync(wuc::CoreDispatcherPriority::Normal, [self]() {
-                            self->CloseCustomFolderL2OnUI();
-                            if (!g_rememberScrollPos.load()) {
-                                self->ResetScrollToTopOnUI();
-                            }
+                        disp.RunAsync(wuc::CoreDispatcherPriority::Normal, [self]() {
+                            if (self->m_stop.load() || self->m_myEpoch != s_activeHookEpoch.load()) return;
+                            self->PollAllWebhookToggles(true);
                         });
                     } catch (...) {}
                 };
@@ -1636,9 +1921,133 @@ private:
         for (auto& fn : m_l1StatefulRefreshers) {
             try { fn(); } catch (...) {}
         }
+        for (auto& fn : m_l2StatefulRefreshers) {
+            try { fn(); } catch (...) {}
+        }
         for (auto& fn : m_footerStatefulRefreshers) {
             try { fn(); } catch (...) {}
         }
+    }
+
+    void CheckAndApplyWebhookStatus(const CustomActionConfig& copy, wuc::CoreDispatcher const& disp, uint64_t epoch) {
+        WebhookHttpResult res = ExecuteWebhookWithResponse(
+            copy.webhookStatusUrl,
+            copy.webhookStatusMethod.empty() ? L"GET" : copy.webhookStatusMethod,
+            copy.webhookStatusHeaders,
+            copy.webhookStatusBody,
+            true);
+        if (!res.ok) return;
+        bool nextOn = EvaluateWebhookMatch(res, copy.webhookMatchType, copy.webhookMatchValue);
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lock(g_whStateMutex);
+            g_whLastPollMs[copy.id] = GetTickCount64();
+            auto it = g_whToggleStates.find(copy.id);
+            if (it == g_whToggleStates.end() || it->second != nextOn) {
+                g_whToggleStates[copy.id] = nextOn;
+                changed = true;
+            }
+        }
+        if (changed && disp && !m_stop.load() && epoch == s_activeHookEpoch.load()) {
+            try {
+                disp.RunAsync(wuc::CoreDispatcherPriority::Normal, [this, epoch]() {
+                    if (m_stop.load() || epoch != s_activeHookEpoch.load()) return;
+                    RefreshAllStatefulVisuals();
+                });
+            } catch (...) {}
+        }
+    }
+
+    void PollSingleWebhookStatusAsync(const CustomActionConfig& act) {
+        if (act.webhookStatusUrl.empty() || act.id.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(g_whStateMutex);
+            if (g_whPollingInFlight.count(act.id)) return;
+            g_whPollingInFlight.insert(act.id);
+            g_whLastPollMs[act.id] = GetTickCount64();
+        }
+        auto disp = m_dispatcher;
+        uint64_t epoch = m_myEpoch;
+        CustomActionConfig copy = act;
+        std::thread([this, copy, disp, epoch]() {
+            CheckAndApplyWebhookStatus(copy, disp, epoch);
+            std::lock_guard<std::mutex> lock(g_whStateMutex);
+            g_whPollingInFlight.erase(copy.id);
+        }).detach();
+    }
+
+    void PollAllWebhookToggles(bool forceOnOpen) {
+        if (m_stop.load() || !g_ccVisible.load(std::memory_order_relaxed)) return;
+        ULONGLONG now = GetTickCount64();
+        for (const auto& act : m_config.customActions) {
+            if (!IsPollableWebhookSwitch(act)) continue;
+
+            ULONGLONG last = 0;
+            {
+                std::lock_guard<std::mutex> lock(g_whStateMutex);
+                auto it = g_whLastPollMs.find(act.id);
+                if (it != g_whLastPollMs.end()) last = it->second;
+            }
+            if (forceOnOpen) {
+                if (last != 0 && (now - last) < 500ULL) continue;
+                PollSingleWebhookStatusAsync(act);
+            } else if (act.webhookPollIntervalSec > 0) {
+                ULONGLONG intervalMs = (ULONGLONG)act.webhookPollIntervalSec * 1000ULL;
+                if (last == 0 || (now - last) >= intervalMs) {
+                    PollSingleWebhookStatusAsync(act);
+                }
+            }
+        }
+    }
+
+    void EnsureWebhookPollTimerOnUI() {
+        bool hasAnyStatus = false;
+        bool hasPeriodic = false;
+        for (const auto& act : m_config.customActions) {
+            if (!IsPollableWebhookSwitch(act)) continue;
+            hasAnyStatus = true;
+            if (act.webhookPollIntervalSec > 0) hasPeriodic = true;
+        }
+        if (!hasPeriodic && m_whPollTimer) {
+            try { m_whPollTimer.Stop(); } catch (...) {}
+            m_whPollTimer = nullptr;
+        }
+        if (hasPeriodic && !m_whPollTimer) {
+            m_whPollTimer = wux::DispatcherTimer();
+            m_whPollTimer.Interval(std::chrono::milliseconds(1000));
+            m_whPollTimer.Tick([this](wf::IInspectable const&, wf::IInspectable const&) {
+                if (m_stop.load() || !g_ccVisible.load(std::memory_order_relaxed)) return;
+                PollAllWebhookToggles(false);
+            });
+            m_whPollTimer.Start();
+        }
+        if (hasAnyStatus && g_ccVisible.load(std::memory_order_relaxed)) {
+            PollAllWebhookToggles(true);
+        }
+    }
+
+    bool ToggleWebhookAction(const CustomActionConfig& act) {
+        bool nextOn = !QueryWebhookToggleActive(act.id);
+        SetWebhookToggleActive(act.id, nextOn);
+
+        std::wstring url = nextOn ? act.target : act.webhookOffUrl;
+        std::wstring method = nextOn ? act.webhookMethod : act.webhookOffMethod;
+        std::wstring headers = nextOn ? act.webhookHeaders : act.webhookOffHeaders;
+        std::wstring body = nextOn ? act.webhookBody : act.webhookOffBody;
+        CustomActionConfig copy = act;
+        auto disp = m_dispatcher;
+        uint64_t epoch = m_myEpoch;
+
+        std::thread([this, url, method, headers, body, copy, disp, epoch]() {
+            (void)ExecuteWebhookWithResponse(url, method, headers, body, false);
+            if (!copy.webhookStatusUrl.empty() && !m_stop.load() && epoch == s_activeHookEpoch.load()) {
+                Sleep(300);
+                if (!m_stop.load() && epoch == s_activeHookEpoch.load()) {
+                    CheckAndApplyWebhookStatus(copy, disp, epoch);
+                }
+            }
+        }).detach();
+        return nextOn;
     }
 
     static bool IsSystemAnimationsEnabled() {
@@ -1695,6 +2104,7 @@ private:
         auto hiddenCopy = m_hiddenL1Children;
 
         m_hiddenL1Children.clear();
+        m_l2StatefulRefreshers.clear();
         m_customL2Panel = nullptr;
         m_customL2Host = nullptr;
 
@@ -1973,12 +2383,15 @@ private:
             itemsPanel.Children().Append(emptyTb);
         } else {
             for (const auto& child : children) {
-                bool isStateful = (child.actionType == L"builtin" && IsStatefulBuiltinKey(child.target));
+                bool isBuiltinStateful = (child.actionType == L"builtin" && IsStatefulBuiltinKey(child.target));
+                bool isWhToggle = IsWebhookToggleAction(child);
+                bool isStateful = isBuiltinStateful || isWhToggle;
                 bool isMonitor = (child.actionType == L"builtin" && IsMonitorBuiltinKey(child.target));
 
                 if (isStateful) {
 
-                    bool isOn = QueryStatefulBuiltinActive(child.target);
+                    bool isOn = isBuiltinStateful ? QueryStatefulBuiltinActive(child.target)
+                                                  : QueryWebhookToggleActive(child.id);
                     wuxc::Grid rowGrid;
                     rowGrid.Height(46);
                     rowGrid.Padding(wux::ThicknessHelper::FromLengths(16, 0, 16, 0));
@@ -1992,17 +2405,29 @@ private:
                     rowGrid.ColumnDefinitions().Append(cText);
                     rowGrid.ColumnDefinitions().Append(cRight);
 
-                    wuxc::FontIcon iconFi;
-                    iconFi.FontFamily(wuxm::FontFamily(L"Segoe Fluent Icons"));
-                    iconFi.Glyph(GetStatefulBuiltinGlyph(child.target, isOn));
-                    iconFi.FontSize(16);
-                    iconFi.VerticalAlignment(wux::VerticalAlignment::Center);
-                    iconFi.Margin(wux::ThicknessHelper::FromLengths(0, 0, 16, 0));
-                    wuxc::Grid::SetColumn(iconFi, 0);
+                    wux::UIElement iconEl{ nullptr };
+                    wuxc::FontIcon builtinIconFi{ nullptr };
+                    if (isBuiltinStateful) {
+                        builtinIconFi = wuxc::FontIcon();
+                        builtinIconFi.FontFamily(wuxm::FontFamily(L"Segoe Fluent Icons"));
+                        builtinIconFi.Glyph(GetStatefulBuiltinGlyph(child.target, isOn));
+                        builtinIconFi.FontSize(16);
+                        builtinIconFi.VerticalAlignment(wux::VerticalAlignment::Center);
+                        builtinIconFi.Margin(wux::ThicknessHelper::FromLengths(0, 0, 16, 0));
+                        wuxc::Grid::SetColumn(builtinIconFi, 0);
+                        iconEl = builtinIconFi;
+                    } else {
+                        iconEl = CreateCustomIconVisual(child, rowGrid, 16.0, nullptr);
+                        if (auto fe = iconEl.try_as<wux::FrameworkElement>()) {
+                            fe.VerticalAlignment(wux::VerticalAlignment::Center);
+                            fe.Margin(wux::ThicknessHelper::FromLengths(0, 0, 16, 0));
+                            wuxc::Grid::SetColumn(fe, 0);
+                        }
+                    }
 
                     wuxc::TextBlock nameTb;
                     nameTb.FontFamily(uiFont);
-                    nameTb.Text(GetStatefulBuiltinLabel(child.target, isOn, lang));
+                    nameTb.Text(isBuiltinStateful ? GetStatefulBuiltinLabel(child.target, isOn, lang) : child.title);
                     nameTb.FontSize(14);
                     nameTb.VerticalAlignment(wux::VerticalAlignment::Center);
                     nameTb.TextTrimming(wux::TextTrimming::CharacterEllipsis);
@@ -2030,22 +2455,54 @@ private:
                     wuxa::AutomationProperties::SetName(sw, nameTb.Text());
 
                     auto syncing = std::make_shared<bool>(false);
-                    sw.Toggled([this, child, iconFi, nameTb, stateTb, sw, syncing, lang](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-                        if (*syncing) return;
-                        *syncing = true;
-                        bool nextOn = ToggleStatefulBuiltin(child.target);
-                        iconFi.Glyph(GetStatefulBuiltinGlyph(child.target, nextOn));
-                        nameTb.Text(GetStatefulBuiltinLabel(child.target, nextOn, lang));
-                        stateTb.Text(GetHookOnOffText(lang, nextOn));
-                        sw.IsOn(nextOn);
-                        *syncing = false;
-                        RefreshAllStatefulVisuals();
-                    });
+                    if (isBuiltinStateful) {
+                        sw.Toggled([this, child, builtinIconFi, nameTb, stateTb, sw, syncing, lang](wf::IInspectable const&, wux::RoutedEventArgs const&) {
+                            if (*syncing) return;
+                            *syncing = true;
+                            bool nextOn = ToggleStatefulBuiltin(child.target);
+                            builtinIconFi.Glyph(GetStatefulBuiltinGlyph(child.target, nextOn));
+                            nameTb.Text(GetStatefulBuiltinLabel(child.target, nextOn, lang));
+                            stateTb.Text(GetHookOnOffText(lang, nextOn));
+                            sw.IsOn(nextOn);
+                            *syncing = false;
+                            RefreshAllStatefulVisuals();
+                        });
+                        std::wstring key = child.target;
+                        m_l2StatefulRefreshers.push_back([key, builtinIconFi, nameTb, stateTb, sw, syncing, lang]() {
+                            if (*syncing) return;
+                            *syncing = true;
+                            bool cur = QueryStatefulBuiltinActive(key);
+                            builtinIconFi.Glyph(GetStatefulBuiltinGlyph(key, cur));
+                            nameTb.Text(GetStatefulBuiltinLabel(key, cur, lang));
+                            stateTb.Text(GetHookOnOffText(lang, cur));
+                            sw.IsOn(cur);
+                            *syncing = false;
+                        });
+                    } else {
+                        sw.Toggled([this, child, stateTb, sw, syncing, lang](wf::IInspectable const&, wux::RoutedEventArgs const&) {
+                            if (*syncing) return;
+                            *syncing = true;
+                            bool nextOn = ToggleWebhookAction(child);
+                            stateTb.Text(GetHookOnOffText(lang, nextOn));
+                            sw.IsOn(nextOn);
+                            *syncing = false;
+                            RefreshAllStatefulVisuals();
+                        });
+                        std::wstring id = child.id;
+                        m_l2StatefulRefreshers.push_back([id, stateTb, sw, syncing, lang]() {
+                            if (*syncing) return;
+                            *syncing = true;
+                            bool cur = QueryWebhookToggleActive(id);
+                            stateTb.Text(GetHookOnOffText(lang, cur));
+                            sw.IsOn(cur);
+                            *syncing = false;
+                        });
+                    }
 
                     rightBox.Children().Append(stateTb);
                     rightBox.Children().Append(sw);
 
-                    rowGrid.Children().Append(iconFi);
+                    rowGrid.Children().Append(iconEl);
                     rowGrid.Children().Append(nameTb);
                     rowGrid.Children().Append(rightBox);
                     itemsPanel.Children().Append(rowGrid);
@@ -2124,9 +2581,6 @@ private:
                         true);
 
                     rowBtn.Click([this, child](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-                        if (child.closeBeforeExecute) {
-                            CloseCustomFolderL2OnUI();
-                        }
                         ExecuteCustomAction(child);
                     });
 
@@ -2153,6 +2607,7 @@ private:
         wuxc::TextBlock l2FooterActionTb{ nullptr };
         if (!folder.folderActionType.empty()) {
             bool footStateful = (folder.folderActionType == L"builtin" && IsStatefulBuiltinKey(folder.target));
+            bool footWhToggle = IsFolderPrimaryWebhookToggle(folder);
             bool footMonitor = (folder.folderActionType == L"builtin" && IsMonitorBuiltinKey(folder.target));
 
             wuxc::Border footActSurf;
@@ -2168,15 +2623,24 @@ private:
             l2FooterActionTb.VerticalAlignment(wux::VerticalAlignment::Center);
             l2FooterActionTb.TextTrimming(wux::TextTrimming::CharacterEllipsis);
 
+            std::wstring footBaseTitle = !folder.folderActionTitle.empty() ? folder.folderActionTitle : folder.title;
             if (footStateful) {
                 bool curOn = QueryStatefulBuiltinActive(folder.target);
                 l2FooterActionTb.Text(GetStatefulBuiltinLabel(folder.target, curOn, lang));
+            } else if (footWhToggle) {
+                bool curOn = QueryWebhookToggleActive(folder.id);
+                l2FooterActionTb.Text(footBaseTitle + L" · " + GetHookOnOffText(lang, curOn));
+                std::wstring fid = folder.id;
+                m_l2StatefulRefreshers.push_back([fid, footBaseTitle, l2FooterActionTb, lang]() {
+                    bool cur = QueryWebhookToggleActive(fid);
+                    l2FooterActionTb.Text(footBaseTitle + L" · " + GetHookOnOffText(lang, cur));
+                });
             } else if (footMonitor) {
                 ULONGLONG monMs = MonitorSpeedToMs(folder.monitorSpeed);
                 l2FooterActionTb.Text(FormatMonitorLabel(folder.target, lang, monMs));
                 l2MonitorLabels->push_back({ l2FooterActionTb, folder.target, monMs, GetTickCount64() });
             } else {
-                l2FooterActionTb.Text(!folder.folderActionTitle.empty() ? folder.folderActionTitle : folder.title);
+                l2FooterActionTb.Text(footBaseTitle);
             }
             footActSurf.Child(l2FooterActionTb);
 
@@ -2221,15 +2685,17 @@ private:
                     l2FooterActionTb.Text(GetStatefulBuiltinLabel(primaryAct.target, nextOn, lang));
                     RefreshAllStatefulVisuals();
                     if (primaryAct.closeBeforeExecute) {
-                        CloseCustomFolderL2OnUI();
                         std::thread([]() { DismissControlCenter(); }).detach();
                     }
                 });
+            } else if (footWhToggle) {
+                footActBtn.Click([this, primaryAct, footBaseTitle, l2FooterActionTb, lang](wf::IInspectable const&, wux::RoutedEventArgs const&) {
+                    bool nextOn = ToggleWebhookAction(primaryAct);
+                    l2FooterActionTb.Text(footBaseTitle + L" · " + GetHookOnOffText(lang, nextOn));
+                    RefreshAllStatefulVisuals();
+                });
             } else {
                 footActBtn.Click([this, primaryAct](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-                    if (primaryAct.closeBeforeExecute) {
-                        CloseCustomFolderL2OnUI();
-                    }
                     ExecuteCustomAction(primaryAct);
                 });
             }
@@ -2289,7 +2755,6 @@ private:
 
         std::wstring openFolderId = folder.id;
         gearBtn.Click([this, openFolderId](wf::IInspectable const&, wux::RoutedEventArgs const&) {
-            CloseCustomFolderL2OnUI();
             std::thread([openFolderId]() {
                 DismissControlCenter();
                 std::wstring dir = g_dataDir.empty() ? GetDefaultDataDir() : g_dataDir;
@@ -2356,6 +2821,9 @@ private:
 
         panel.PreviewKeyDown([this](wf::IInspectable const&, wux::Input::KeyRoutedEventArgs const& e) {
             if (e.Key() == winrt::Windows::System::VirtualKey::Escape) {
+                if (g_dismissingCc.exchange(false, std::memory_order_acq_rel)) {
+                    return;
+                }
                 e.Handled(true);
                 CloseCustomFolderL2OnUI(true);
             }
@@ -3462,6 +3930,10 @@ private:
                     if (runAct.closeBeforeExecute) {
                         std::thread([]() { DismissControlCenter(); }).detach();
                     }
+                } else if (IsWebhookToggleAction(runAct)) {
+                    st->isActive = ToggleWebhookAction(runAct);
+                    applySurfaceState(st);
+                    RefreshAllStatefulVisuals();
                 } else {
                     ExecuteCustomAction(runAct);
                 }
@@ -3500,8 +3972,10 @@ private:
                 splitGrid.ColumnDefinitions().Append(cR);
 
                 bool leftStateful = (act.folderActionType == L"builtin" && IsStatefulBuiltinKey(act.target));
+                bool leftWhToggle = IsFolderPrimaryWebhookToggle(act);
                 bool leftMonitor = (act.folderActionType == L"builtin" && IsMonitorBuiltinKey(act.target));
-                bool leftActive = leftStateful ? QueryStatefulBuiltinActive(act.target) : false;
+                bool leftActive = leftStateful ? QueryStatefulBuiltinActive(act.target)
+                                               : (leftWhToggle ? QueryWebhookToggleActive(act.id) : false);
                 wuxc::Border leftBg;
                 leftBg.CornerRadius(wux::CornerRadiusHelper::FromRadii(3, 0, 0, 3));
                 leftBg.Background(leftActive ? palette->bgActiveNormal : palette->bgNormal);
@@ -3595,6 +4069,15 @@ private:
                         applySurfaceState(leftState);
                         applySurfaceState(rightState);
                     });
+                } else if (leftWhToggle) {
+                    std::wstring id = act.id;
+                    m_l1StatefulRefreshers.push_back([id, leftState, rightState, applySurfaceState]() {
+                        bool cur = QueryWebhookToggleActive(id);
+                        leftState->isActive = cur;
+                        rightState->isActive = cur;
+                        applySurfaceState(leftState);
+                        applySurfaceState(rightState);
+                    });
                 }
 
                 wuxc::Button rightBtn;
@@ -3627,8 +4110,10 @@ private:
                 tileHitElement = outerFrame;
             } else {
                 bool tileStateful = (!isFolder && act.actionType == L"builtin" && IsStatefulBuiltinKey(act.target));
+                bool tileWhToggle = (!isFolder && IsWebhookToggleAction(act));
                 bool tileMonitor = (!isFolder && act.actionType == L"builtin" && IsMonitorBuiltinKey(act.target));
-                bool tileActive = tileStateful ? QueryStatefulBuiltinActive(act.target) : false;
+                bool tileActive = tileStateful ? QueryStatefulBuiltinActive(act.target)
+                                               : (tileWhToggle ? QueryWebhookToggleActive(act.id) : false);
                 wuxc::Border surface;
                 surface.Width(tileW);
                 surface.Height(48);
@@ -3662,7 +4147,13 @@ private:
                     });
                 } else {
                     iconEl = CreateCustomIconVisual(act, overlay, 16.0, tileActive ? palette->iconActiveFg : palette->iconFg);
-                    if (tileMonitor) {
+                    if (tileWhToggle) {
+                        std::wstring id = act.id;
+                        m_l1StatefulRefreshers.push_back([id, surfaceState, applySurfaceState]() {
+                            surfaceState->isActive = QueryWebhookToggleActive(id);
+                            applySurfaceState(surfaceState);
+                        });
+                    } else if (tileMonitor) {
                         ULONGLONG monMs = MonitorSpeedToMs(act.monitorSpeed);
                         label.Text(FormatMonitorLabel(act.target, lang, monMs));
                         monitorLabels->push_back({ label, act.target, monMs, GetTickCount64() });
@@ -3728,6 +4219,8 @@ private:
             overlay.Children().Append(tileRoot);
             m_overlayTileElements.push_back(tileRoot);
         }
+
+        EnsureWebhookPollTimerOnUI();
 
         if (!monitorLabels->empty()) {
             ULONGLONG minMs = 2000;
@@ -4557,6 +5050,7 @@ private:
 
         for (const auto& act : footerActions) {
             bool isStateful = (act.actionType == L"builtin" && IsStatefulBuiltinKey(act.target));
+            bool isWhToggle = IsWebhookToggleAction(act);
             bool isMonitor = (act.actionType == L"builtin" && IsMonitorBuiltinKey(act.target));
 
             wuxc::Button btn;
@@ -4605,6 +5099,33 @@ private:
                         std::thread([]() { DismissControlCenter(); }).detach();
                     }
                 });
+            } else if (isWhToggle) {
+                bool isOn = QueryWebhookToggleActive(act.id);
+                inner.Children().Append(CreateCustomIconVisual(act, btn, 15.0, nullptr));
+
+                auto fmtFooterWh = [lang](const std::wstring& title, bool on) -> std::wstring {
+                    if (title.empty()) return GetHookOnOffText(lang, on);
+                    return title + L" · " + GetHookOnOffText(lang, on);
+                };
+                wuxc::TextBlock tb;
+                tb.FontFamily(uiFont);
+                tb.Text(fmtFooterWh(act.title, isOn));
+                tb.FontSize(12);
+                tb.VerticalAlignment(wux::VerticalAlignment::Center);
+                inner.Children().Append(tb);
+
+                wuxa::AutomationProperties::SetName(btn, tb.Text());
+                std::wstring id = act.id;
+                std::wstring title = act.title;
+                m_footerStatefulRefreshers.push_back([id, title, tb, fmtFooterWh]() {
+                    bool cur = QueryWebhookToggleActive(id);
+                    tb.Text(fmtFooterWh(title, cur));
+                });
+                btn.Click([this, act, tb, fmtFooterWh](wf::IInspectable const&, wux::RoutedEventArgs const&) {
+                    bool nextOn = ToggleWebhookAction(act);
+                    tb.Text(fmtFooterWh(act.title, nextOn));
+                    RefreshAllStatefulVisuals();
+                });
             } else {
                 inner.Children().Append(CreateCustomIconVisual(act, btn, 15.0, nullptr));
 
@@ -4629,6 +5150,8 @@ private:
             btn.Content(inner);
             sp.Children().Append(btn);
         }
+
+        EnsureWebhookPollTimerOnUI();
 
         if (!footerMonitorLabels->empty()) {
             ULONGLONG minMs = 2000;

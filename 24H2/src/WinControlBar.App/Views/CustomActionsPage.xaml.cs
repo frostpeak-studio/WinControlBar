@@ -92,7 +92,7 @@ public sealed partial class CustomActionsPage : Page
         }
     }
 
-    private static string FormatActionSummary(string actionType, string target, string webhookMethod = "POST")
+    private static string FormatActionSummary(string actionType, string target, string webhookMethod = "POST", string webhookOffUrl = "")
     {
         if (string.Equals(actionType, "builtin", StringComparison.OrdinalIgnoreCase))
         {
@@ -102,7 +102,8 @@ public sealed partial class CustomActionsPage : Page
         if (string.Equals(actionType, "webhook", StringComparison.OrdinalIgnoreCase))
         {
             string m = string.IsNullOrWhiteSpace(webhookMethod) ? "POST" : webhookMethod.ToUpperInvariant();
-            return $"[webhook · {m}] {target}";
+            string badge = !string.IsNullOrWhiteSpace(webhookOffUrl) ? $"webhook · {Loc.T("ca_wh_toggle_badge")}" : $"webhook · {m}";
+            return $"[{badge}] {target}";
         }
         if (string.Equals(actionType, "hotkey", StringComparison.OrdinalIgnoreCase))
         {
@@ -112,7 +113,7 @@ public sealed partial class CustomActionsPage : Page
     }
 
     private static string FormatActionSummary(CustomActionItem act) =>
-        FormatActionSummary(act.ActionType, act.Target, act.WebhookMethod);
+        FormatActionSummary(act.ActionType, act.Target, act.WebhookMethod, act.WebhookOffUrl);
 
     private static string FormatHotkeyDisplay(string? combo)
     {
@@ -420,6 +421,17 @@ public sealed partial class CustomActionsPage : Page
         public Func<string> GetWebhookMethod { get; init; } = () => "POST";
         public Func<string> GetWebhookHeaders { get; init; } = () => "";
         public Func<string> GetWebhookBody { get; init; } = () => "";
+        public Func<string> GetWebhookOffUrl { get; init; } = () => "";
+        public Func<string> GetWebhookOffMethod { get; init; } = () => "POST";
+        public Func<string> GetWebhookOffHeaders { get; init; } = () => "";
+        public Func<string> GetWebhookOffBody { get; init; } = () => "";
+        public Func<string> GetWebhookStatusUrl { get; init; } = () => "";
+        public Func<string> GetWebhookStatusMethod { get; init; } = () => "GET";
+        public Func<string> GetWebhookStatusHeaders { get; init; } = () => "";
+        public Func<string> GetWebhookStatusBody { get; init; } = () => "";
+        public Func<int> GetWebhookPollIntervalSec { get; init; } = () => 5;
+        public Func<string> GetWebhookMatchType { get; init; } = () => "contains";
+        public Func<string> GetWebhookMatchValue { get; init; } = () => "";
         public Func<string> GetMonitorSpeed { get; init; } = () => "medium";
         public Func<bool> GetRunAsAdmin { get; init; } = () => false;
         public Func<bool> GetCloseBeforeExecute { get; init; } = () => false;
@@ -434,7 +446,18 @@ public sealed partial class CustomActionsPage : Page
         string initialMonitorSpeed,
         bool initialRunAsAdmin,
         bool initialCloseBeforeExecute,
-        Action<string, BuiltinActionDef?>? onActionSelectionChanged = null)
+        Action<string, BuiltinActionDef?>? onActionSelectionChanged = null,
+        string initialWebhookOffUrl = "",
+        string initialWebhookOffMethod = "POST",
+        string initialWebhookOffHeaders = "",
+        string initialWebhookOffBody = "",
+        string initialWebhookStatusUrl = "",
+        string initialWebhookStatusMethod = "GET",
+        string initialWebhookStatusHeaders = "",
+        string initialWebhookStatusBody = "",
+        int initialWebhookPollIntervalSec = 5,
+        string initialWebhookMatchType = "contains",
+        string initialWebhookMatchValue = "")
     {
 
         var typeCombo = new ComboBox { Header = Loc.T("ca_dlg_type"), HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -553,52 +576,143 @@ public sealed partial class CustomActionsPage : Page
             _ => 1
         };
 
-        var webhookMethodCombo = new ComboBox
-        {
-            Header = Loc.T("ca_dlg_webhook_method"),
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
         string[] methods = { "POST", "GET", "PUT", "DELETE" };
-        int selMethod = 0;
-        for (int i = 0; i < methods.Length; i++)
+        ComboBox MakeMethodCombo(string initMethod)
         {
-            webhookMethodCombo.Items.Add(methods[i]);
-            if (string.Equals(initialWebhookMethod, methods[i], StringComparison.OrdinalIgnoreCase))
-                selMethod = i;
+            var cb = new ComboBox
+            {
+                Header = Loc.T("ca_dlg_webhook_method"),
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            int sel = 0;
+            for (int i = 0; i < methods.Length; i++)
+            {
+                cb.Items.Add(methods[i]);
+                if (string.Equals(initMethod, methods[i], StringComparison.OrdinalIgnoreCase)) sel = i;
+            }
+            cb.SelectedIndex = sel;
+            return cb;
         }
-        webhookMethodCombo.SelectedIndex = selMethod;
+        TextBox MakeMultilineBox(string headerKey, string phKey, string text, double minH, double maxH) => new()
+        {
+            Header = Loc.T(headerKey),
+            PlaceholderText = Loc.T(phKey),
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = minH,
+            MaxHeight = maxH,
+            Text = text
+        };
+        Expander MakeWhExpander(string headerKey, UIElement content) => new()
+        {
+            Header = Loc.T(headerKey),
+            Content = content,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = false
+        };
 
+        var webhookMethodCombo = MakeMethodCombo(initialWebhookMethod);
         var webhookUrlBox = new TextBox
         {
             Header = Loc.T("ca_dlg_webhook_url"),
             PlaceholderText = Loc.T("ca_dlg_webhook_url_ph"),
             Text = initialActionType == "webhook" ? initialTarget : ""
         };
-        var webhookHeadersBox = new TextBox
+        var webhookHeadersBox = MakeMultilineBox("ca_dlg_webhook_headers", "ca_dlg_webhook_headers_ph", initialWebhookHeaders, 60, 110);
+        var webhookBodyBox = MakeMultilineBox("ca_dlg_webhook_body", "ca_dlg_webhook_body_ph", initialWebhookBody, 68, 130);
+        var whOnContent = new StackPanel { Spacing = 10 };
+        whOnContent.Children.Add(webhookMethodCombo);
+        whOnContent.Children.Add(webhookUrlBox);
+        whOnContent.Children.Add(webhookHeadersBox);
+        whOnContent.Children.Add(webhookBodyBox);
+        var whOnExpander = MakeWhExpander("ca_dlg_wh_on_section", whOnContent);
+
+        var whOffHint = new TextBlock
         {
-            Header = Loc.T("ca_dlg_webhook_headers"),
-            PlaceholderText = Loc.T("ca_dlg_webhook_headers_ph"),
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 60,
-            MaxHeight = 110,
-            Text = initialWebhookHeaders
+            Text = Loc.T("ca_dlg_wh_off_hint"),
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap
         };
-        var webhookBodyBox = new TextBox
+        var whOffMethodCombo = MakeMethodCombo(string.IsNullOrWhiteSpace(initialWebhookOffMethod) ? "POST" : initialWebhookOffMethod);
+        var whOffUrlBox = new TextBox
         {
-            Header = Loc.T("ca_dlg_webhook_body"),
-            PlaceholderText = Loc.T("ca_dlg_webhook_body_ph"),
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 68,
-            MaxHeight = 130,
-            Text = initialWebhookBody
+            Header = Loc.T("ca_dlg_webhook_url"),
+            PlaceholderText = Loc.T("ca_dlg_webhook_url_ph"),
+            Text = initialWebhookOffUrl
         };
-        var webhookPanel = new StackPanel { Spacing = 10 };
-        webhookPanel.Children.Add(webhookMethodCombo);
-        webhookPanel.Children.Add(webhookUrlBox);
-        webhookPanel.Children.Add(webhookHeadersBox);
-        webhookPanel.Children.Add(webhookBodyBox);
+        var whOffHeadersBox = MakeMultilineBox("ca_dlg_webhook_headers", "ca_dlg_webhook_headers_ph", initialWebhookOffHeaders, 56, 100);
+        var whOffBodyBox = MakeMultilineBox("ca_dlg_webhook_body", "ca_dlg_webhook_body_ph", initialWebhookOffBody, 60, 110);
+        var whOffContent = new StackPanel { Spacing = 10 };
+        whOffContent.Children.Add(whOffHint);
+        whOffContent.Children.Add(whOffMethodCombo);
+        whOffContent.Children.Add(whOffUrlBox);
+        whOffContent.Children.Add(whOffHeadersBox);
+        whOffContent.Children.Add(whOffBodyBox);
+        var whOffExpander = MakeWhExpander("ca_dlg_wh_off_section", whOffContent);
+
+        var whStatusMethodCombo = MakeMethodCombo(string.IsNullOrWhiteSpace(initialWebhookStatusMethod) ? "GET" : initialWebhookStatusMethod);
+        var whStatusUrlBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_wh_status_url"),
+            PlaceholderText = Loc.T("ca_dlg_wh_status_url_ph"),
+            Text = initialWebhookStatusUrl
+        };
+        var whStatusHeadersBox = MakeMultilineBox("ca_dlg_webhook_headers", "ca_dlg_webhook_headers_ph", initialWebhookStatusHeaders, 52, 96);
+        var whStatusBodyBox = MakeMultilineBox("ca_dlg_webhook_body", "ca_dlg_webhook_body_ph", initialWebhookStatusBody, 52, 96);
+        var whPollCombo = new ComboBox
+        {
+            Header = Loc.T("ca_dlg_wh_poll"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        int[] pollValues = { 0, 2, 5, 10, 30 };
+        string[] pollKeys = { "ca_wh_poll_open", "ca_wh_poll_2s", "ca_wh_poll_5s", "ca_wh_poll_10s", "ca_wh_poll_30s" };
+        int selPoll = 2;
+        for (int i = 0; i < pollValues.Length; i++)
+        {
+            whPollCombo.Items.Add(new ComboBoxItem { Content = Loc.T(pollKeys[i]), Tag = pollValues[i] });
+            if (initialWebhookPollIntervalSec == pollValues[i]) selPoll = i;
+        }
+        whPollCombo.SelectedIndex = selPoll;
+
+        var whMatchTypeCombo = new ComboBox
+        {
+            Header = Loc.T("ca_dlg_wh_match_type"),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        string[] matchTags = { "contains", "equals", "not_contains", "json_field", "status_code" };
+        string[] matchKeys = { "ca_wh_match_contains", "ca_wh_match_equals", "ca_wh_match_not_contains", "ca_wh_match_json", "ca_wh_match_status" };
+        int selMatch = 0;
+        for (int i = 0; i < matchTags.Length; i++)
+        {
+            whMatchTypeCombo.Items.Add(new ComboBoxItem { Content = Loc.T(matchKeys[i]), Tag = matchTags[i] });
+            if (string.Equals(initialWebhookMatchType, matchTags[i], StringComparison.OrdinalIgnoreCase)) selMatch = i;
+        }
+        whMatchTypeCombo.SelectedIndex = selMatch;
+
+        var whMatchValBox = new TextBox
+        {
+            Header = Loc.T("ca_dlg_wh_match_val"),
+            PlaceholderText = Loc.T("ca_dlg_wh_match_val_ph"),
+            Text = initialWebhookMatchValue
+        };
+
+        var whStatusContent = new StackPanel { Spacing = 10 };
+        whStatusContent.Children.Add(whStatusMethodCombo);
+        whStatusContent.Children.Add(whStatusUrlBox);
+        whStatusContent.Children.Add(whStatusHeadersBox);
+        whStatusContent.Children.Add(whStatusBodyBox);
+        whStatusContent.Children.Add(whPollCombo);
+        whStatusContent.Children.Add(whMatchTypeCombo);
+        whStatusContent.Children.Add(whMatchValBox);
+
+        var whStatusExpander = MakeWhExpander("ca_dlg_wh_status_section", whStatusContent);
+
+        var webhookPanel = new StackPanel { Spacing = 8 };
+        webhookPanel.Children.Add(whOnExpander);
+        webhookPanel.Children.Add(whOffExpander);
+        webhookPanel.Children.Add(whStatusExpander);
 
         var runAsAdminCheck = new CheckBox
         {
@@ -643,6 +757,8 @@ public sealed partial class CustomActionsPage : Page
 
             bool showBody = webhookMethodCombo.SelectedIndex != 1;
             webhookBodyBox.Visibility = showBody ? Visibility.Visible : Visibility.Collapsed;
+            whOffBodyBox.Visibility = (whOffMethodCombo.SelectedIndex != 1) ? Visibility.Visible : Visibility.Collapsed;
+            whStatusBodyBox.Visibility = (whStatusMethodCombo.SelectedIndex != 1) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         void NotifySelection(bool fromUserChange)
@@ -672,6 +788,8 @@ public sealed partial class CustomActionsPage : Page
             NotifySelection(fromUserChange: true);
         };
         webhookMethodCombo.SelectionChanged += (_, _) => UpdateVisibility();
+        whOffMethodCombo.SelectionChanged += (_, _) => UpdateVisibility();
+        whStatusMethodCombo.SelectionChanged += (_, _) => UpdateVisibility();
 
         UpdateVisibility();
         NotifySelection(fromUserChange: false);
@@ -701,6 +819,17 @@ public sealed partial class CustomActionsPage : Page
             GetWebhookMethod = () => webhookMethodCombo.SelectedItem as string ?? "POST",
             GetWebhookHeaders = () => webhookHeadersBox.Text ?? "",
             GetWebhookBody = () => webhookMethodCombo.SelectedIndex == 1 ? "" : (webhookBodyBox.Text ?? ""),
+            GetWebhookOffUrl = () => whOffUrlBox.Text.Trim(),
+            GetWebhookOffMethod = () => whOffMethodCombo.SelectedItem as string ?? "POST",
+            GetWebhookOffHeaders = () => whOffHeadersBox.Text ?? "",
+            GetWebhookOffBody = () => whOffMethodCombo.SelectedIndex == 1 ? "" : (whOffBodyBox.Text ?? ""),
+            GetWebhookStatusUrl = () => whStatusUrlBox.Text.Trim(),
+            GetWebhookStatusMethod = () => whStatusMethodCombo.SelectedItem as string ?? "GET",
+            GetWebhookStatusHeaders = () => whStatusHeadersBox.Text ?? "",
+            GetWebhookStatusBody = () => whStatusMethodCombo.SelectedIndex == 1 ? "" : (whStatusBodyBox.Text ?? ""),
+            GetWebhookPollIntervalSec = () => (whPollCombo.SelectedItem as ComboBoxItem)?.Tag is int pv ? pv : 5,
+            GetWebhookMatchType = () => (whMatchTypeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "contains",
+            GetWebhookMatchValue = () => whMatchValBox.Text ?? "",
             GetMonitorSpeed = () => (monitorSpeedCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "medium",
             GetRunAsAdmin = () => runAsAdminCheck.Visibility == Visibility.Visible && runAsAdminCheck.IsChecked == true,
             GetCloseBeforeExecute = () => closeCheck.IsChecked == true
@@ -857,7 +986,7 @@ public sealed partial class CustomActionsPage : Page
         string folderSub = string.Format(Loc.T("ca_folder_sub_fmt"), children.Count);
         if (!string.IsNullOrEmpty(folder.FolderActionType))
         {
-            folderSub += " · " + FormatActionSummary(folder.FolderActionType, folder.Target, folder.WebhookMethod);
+            folderSub += " · " + FormatActionSummary(folder.FolderActionType, folder.Target, folder.WebhookMethod, folder.WebhookOffUrl);
         }
         info.Children.Add(new TextBlock
         {
@@ -1289,7 +1418,18 @@ public sealed partial class CustomActionsPage : Page
                 bool lockIcon = enableActionToggle.IsOn && selType == "builtin" && biDef != null;
                 SetFolderIconLocked(lockIcon, biDef);
                 UpdateFolderActionTitleLock(enableActionToggle.IsOn, selType, biDef);
-            });
+            },
+            initialWebhookOffUrl: existing?.WebhookOffUrl ?? "",
+            initialWebhookOffMethod: existing?.WebhookOffMethod ?? "POST",
+            initialWebhookOffHeaders: existing?.WebhookOffHeaders ?? "",
+            initialWebhookOffBody: existing?.WebhookOffBody ?? "",
+            initialWebhookStatusUrl: existing?.WebhookStatusUrl ?? "",
+            initialWebhookStatusMethod: existing?.WebhookStatusMethod ?? "GET",
+            initialWebhookStatusHeaders: existing?.WebhookStatusHeaders ?? "",
+            initialWebhookStatusBody: existing?.WebhookStatusBody ?? "",
+            initialWebhookPollIntervalSec: existing?.WebhookPollIntervalSec ?? 5,
+            initialWebhookMatchType: existing?.WebhookMatchType ?? "contains",
+            initialWebhookMatchValue: existing?.WebhookMatchValue ?? "");
         actionFields.Container.Children.Insert(0, actionTitleBox);
         actionFields.Container.Visibility = hasPrimaryAction ? Visibility.Visible : Visibility.Collapsed;
 
@@ -1356,6 +1496,17 @@ public sealed partial class CustomActionsPage : Page
         string finalWhMethod = "POST";
         string finalWhHeaders = "";
         string finalWhBody = "";
+        string finalWhOffUrl = "";
+        string finalWhOffMethod = "POST";
+        string finalWhOffHeaders = "";
+        string finalWhOffBody = "";
+        string finalWhStatusUrl = "";
+        string finalWhStatusMethod = "GET";
+        string finalWhStatusHeaders = "";
+        string finalWhStatusBody = "";
+        int finalWhPollSec = 5;
+        string finalWhMatchType = "contains";
+        string finalWhMatchVal = "";
         string finalMonitorSpeed = "medium";
         bool finalRunAsAdmin = false;
         bool finalClose = false;
@@ -1367,6 +1518,17 @@ public sealed partial class CustomActionsPage : Page
             finalWhMethod = actionFields.GetWebhookMethod();
             finalWhHeaders = actionFields.GetWebhookHeaders();
             finalWhBody = actionFields.GetWebhookBody();
+            finalWhOffUrl = actionFields.GetWebhookOffUrl();
+            finalWhOffMethod = actionFields.GetWebhookOffMethod();
+            finalWhOffHeaders = actionFields.GetWebhookOffHeaders();
+            finalWhOffBody = actionFields.GetWebhookOffBody();
+            finalWhStatusUrl = actionFields.GetWebhookStatusUrl();
+            finalWhStatusMethod = actionFields.GetWebhookStatusMethod();
+            finalWhStatusHeaders = actionFields.GetWebhookStatusHeaders();
+            finalWhStatusBody = actionFields.GetWebhookStatusBody();
+            finalWhPollSec = actionFields.GetWebhookPollIntervalSec();
+            finalWhMatchType = actionFields.GetWebhookMatchType();
+            finalWhMatchVal = actionFields.GetWebhookMatchValue();
             finalMonitorSpeed = actionFields.GetMonitorSpeed();
             finalRunAsAdmin = actionFields.GetRunAsAdmin();
             finalClose = actionFields.GetCloseBeforeExecute();
@@ -1399,6 +1561,17 @@ public sealed partial class CustomActionsPage : Page
             existing.WebhookMethod = finalWhMethod;
             existing.WebhookHeaders = finalWhHeaders;
             existing.WebhookBody = finalWhBody;
+            existing.WebhookOffUrl = finalWhOffUrl;
+            existing.WebhookOffMethod = finalWhOffMethod;
+            existing.WebhookOffHeaders = finalWhOffHeaders;
+            existing.WebhookOffBody = finalWhOffBody;
+            existing.WebhookStatusUrl = finalWhStatusUrl;
+            existing.WebhookStatusMethod = finalWhStatusMethod;
+            existing.WebhookStatusHeaders = finalWhStatusHeaders;
+            existing.WebhookStatusBody = finalWhStatusBody;
+            existing.WebhookPollIntervalSec = finalWhPollSec;
+            existing.WebhookMatchType = finalWhMatchType;
+            existing.WebhookMatchValue = finalWhMatchVal;
             existing.MonitorSpeed = finalMonitorSpeed;
             existing.RunAsAdmin = finalRunAsAdmin;
             existing.CloseBeforeExecute = finalClose;
@@ -1419,6 +1592,17 @@ public sealed partial class CustomActionsPage : Page
                 WebhookMethod = finalWhMethod,
                 WebhookHeaders = finalWhHeaders,
                 WebhookBody = finalWhBody,
+                WebhookOffUrl = finalWhOffUrl,
+                WebhookOffMethod = finalWhOffMethod,
+                WebhookOffHeaders = finalWhOffHeaders,
+                WebhookOffBody = finalWhOffBody,
+                WebhookStatusUrl = finalWhStatusUrl,
+                WebhookStatusMethod = finalWhStatusMethod,
+                WebhookStatusHeaders = finalWhStatusHeaders,
+                WebhookStatusBody = finalWhStatusBody,
+                WebhookPollIntervalSec = finalWhPollSec,
+                WebhookMatchType = finalWhMatchType,
+                WebhookMatchValue = finalWhMatchVal,
                 MonitorSpeed = finalMonitorSpeed,
                 Placement = "tile",
                 FolderId = "",
@@ -1714,7 +1898,18 @@ public sealed partial class CustomActionsPage : Page
                         }
                     }
                 }
-            });
+            },
+            initialWebhookOffUrl: existing?.WebhookOffUrl ?? "",
+            initialWebhookOffMethod: existing?.WebhookOffMethod ?? "POST",
+            initialWebhookOffHeaders: existing?.WebhookOffHeaders ?? "",
+            initialWebhookOffBody: existing?.WebhookOffBody ?? "",
+            initialWebhookStatusUrl: existing?.WebhookStatusUrl ?? "",
+            initialWebhookStatusMethod: existing?.WebhookStatusMethod ?? "GET",
+            initialWebhookStatusHeaders: existing?.WebhookStatusHeaders ?? "",
+            initialWebhookStatusBody: existing?.WebhookStatusBody ?? "",
+            initialWebhookPollIntervalSec: existing?.WebhookPollIntervalSec ?? 5,
+            initialWebhookMatchType: existing?.WebhookMatchType ?? "contains",
+            initialWebhookMatchValue: existing?.WebhookMatchValue ?? "");
 
         var iconSection = BuildIconPickerSection(
             dlgNoticeBar,
@@ -1839,6 +2034,17 @@ public sealed partial class CustomActionsPage : Page
         string finalWhMethod = actionFields.GetWebhookMethod();
         string finalWhHeaders = actionFields.GetWebhookHeaders();
         string finalWhBody = actionFields.GetWebhookBody();
+        string finalWhOffUrl = actionFields.GetWebhookOffUrl();
+        string finalWhOffMethod = actionFields.GetWebhookOffMethod();
+        string finalWhOffHeaders = actionFields.GetWebhookOffHeaders();
+        string finalWhOffBody = actionFields.GetWebhookOffBody();
+        string finalWhStatusUrl = actionFields.GetWebhookStatusUrl();
+        string finalWhStatusMethod = actionFields.GetWebhookStatusMethod();
+        string finalWhStatusHeaders = actionFields.GetWebhookStatusHeaders();
+        string finalWhStatusBody = actionFields.GetWebhookStatusBody();
+        int finalWhPollSec = actionFields.GetWebhookPollIntervalSec();
+        string finalWhMatchType = actionFields.GetWebhookMatchType();
+        string finalWhMatchVal = actionFields.GetWebhookMatchValue();
         string finalMonitorSpeed = actionFields.GetMonitorSpeed();
         string finalPlacement = isFooter ? "footer" : "tile";
         bool finalRunAsAdmin = actionFields.GetRunAsAdmin();
@@ -1855,6 +2061,17 @@ public sealed partial class CustomActionsPage : Page
             existing.WebhookMethod = finalWhMethod;
             existing.WebhookHeaders = finalWhHeaders;
             existing.WebhookBody = finalWhBody;
+            existing.WebhookOffUrl = finalWhOffUrl;
+            existing.WebhookOffMethod = finalWhOffMethod;
+            existing.WebhookOffHeaders = finalWhOffHeaders;
+            existing.WebhookOffBody = finalWhOffBody;
+            existing.WebhookStatusUrl = finalWhStatusUrl;
+            existing.WebhookStatusMethod = finalWhStatusMethod;
+            existing.WebhookStatusHeaders = finalWhStatusHeaders;
+            existing.WebhookStatusBody = finalWhStatusBody;
+            existing.WebhookPollIntervalSec = finalWhPollSec;
+            existing.WebhookMatchType = finalWhMatchType;
+            existing.WebhookMatchValue = finalWhMatchVal;
             existing.MonitorSpeed = finalMonitorSpeed;
             existing.Placement = finalPlacement;
             existing.FolderId = finalFolderId;
@@ -1875,6 +2092,17 @@ public sealed partial class CustomActionsPage : Page
                 WebhookMethod = finalWhMethod,
                 WebhookHeaders = finalWhHeaders,
                 WebhookBody = finalWhBody,
+                WebhookOffUrl = finalWhOffUrl,
+                WebhookOffMethod = finalWhOffMethod,
+                WebhookOffHeaders = finalWhOffHeaders,
+                WebhookOffBody = finalWhOffBody,
+                WebhookStatusUrl = finalWhStatusUrl,
+                WebhookStatusMethod = finalWhStatusMethod,
+                WebhookStatusHeaders = finalWhStatusHeaders,
+                WebhookStatusBody = finalWhStatusBody,
+                WebhookPollIntervalSec = finalWhPollSec,
+                WebhookMatchType = finalWhMatchType,
+                WebhookMatchValue = finalWhMatchVal,
                 MonitorSpeed = finalMonitorSpeed,
                 Placement = finalPlacement,
                 FolderId = finalFolderId,

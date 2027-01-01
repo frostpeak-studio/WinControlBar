@@ -96,7 +96,6 @@ public sealed class HookInjectorService : IDisposable
     private bool _detached;
     private int _consecutiveHangCount;
     private int _consecutiveAttachFailures;
-    private int _diagSeq;
     private DateTime _lastHangResetUtc = DateTime.MinValue;
     private DateTime _lastResumeUtc = DateTime.MinValue;
     private volatile bool _isPowerSuspended;

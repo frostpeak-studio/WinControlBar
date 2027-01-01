@@ -47,6 +47,39 @@ public sealed class CustomActionItem
     [JsonPropertyName("webhookBody")]
     public string WebhookBody { get; set; } = "";
 
+    [JsonPropertyName("webhookOffUrl")]
+    public string WebhookOffUrl { get; set; } = "";
+
+    [JsonPropertyName("webhookOffMethod")]
+    public string WebhookOffMethod { get; set; } = "POST";
+
+    [JsonPropertyName("webhookOffHeaders")]
+    public string WebhookOffHeaders { get; set; } = "";
+
+    [JsonPropertyName("webhookOffBody")]
+    public string WebhookOffBody { get; set; } = "";
+
+    [JsonPropertyName("webhookStatusUrl")]
+    public string WebhookStatusUrl { get; set; } = "";
+
+    [JsonPropertyName("webhookStatusMethod")]
+    public string WebhookStatusMethod { get; set; } = "GET";
+
+    [JsonPropertyName("webhookStatusHeaders")]
+    public string WebhookStatusHeaders { get; set; } = "";
+
+    [JsonPropertyName("webhookStatusBody")]
+    public string WebhookStatusBody { get; set; } = "";
+
+    [JsonPropertyName("webhookPollIntervalSec")]
+    public int WebhookPollIntervalSec { get; set; } = 5;
+
+    [JsonPropertyName("webhookMatchType")]
+    public string WebhookMatchType { get; set; } = "contains";
+
+    [JsonPropertyName("webhookMatchValue")]
+    public string WebhookMatchValue { get; set; } = "";
+
     [JsonPropertyName("monitorSpeed")]
     public string MonitorSpeed { get; set; } = "medium";
 
@@ -126,8 +159,8 @@ public sealed class AppConfig
             Id = "snip_full",
             Title = Loc.T("def_snip_full"),
             Glyph = "\uE9A6",
-            ActionType = "uri",
-            Target = "ms-screenclip:?clippingMode=Fullscreen",
+            ActionType = "hotkey",
+            Target = "Win+PrtSc",
             Placement = "tile",
             FolderId = "screenshot",
             CloseBeforeExecute = true,

@@ -17,6 +17,17 @@ struct CustomActionConfig {
     std::wstring webhookMethod = L"POST";
     std::wstring webhookHeaders;
     std::wstring webhookBody;
+    std::wstring webhookOffUrl;
+    std::wstring webhookOffMethod = L"POST";
+    std::wstring webhookOffHeaders;
+    std::wstring webhookOffBody;
+    std::wstring webhookStatusUrl;
+    std::wstring webhookStatusMethod = L"GET";
+    std::wstring webhookStatusHeaders;
+    std::wstring webhookStatusBody;
+    int webhookPollIntervalSec = 5;
+    std::wstring webhookMatchType = L"contains";
+    std::wstring webhookMatchValue;
     std::wstring monitorSpeed = L"medium";
     bool closeBeforeExecute = false;
     bool runAsAdmin = false;

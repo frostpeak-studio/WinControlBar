@@ -233,6 +233,17 @@ public:
             else if (key == L"webhookMethod") ReadString(a.webhookMethod);
             else if (key == L"webhookHeaders") ReadString(a.webhookHeaders);
             else if (key == L"webhookBody") ReadString(a.webhookBody);
+            else if (key == L"webhookOffUrl") ReadString(a.webhookOffUrl);
+            else if (key == L"webhookOffMethod") ReadString(a.webhookOffMethod);
+            else if (key == L"webhookOffHeaders") ReadString(a.webhookOffHeaders);
+            else if (key == L"webhookOffBody") ReadString(a.webhookOffBody);
+            else if (key == L"webhookStatusUrl") ReadString(a.webhookStatusUrl);
+            else if (key == L"webhookStatusMethod") ReadString(a.webhookStatusMethod);
+            else if (key == L"webhookStatusHeaders") ReadString(a.webhookStatusHeaders);
+            else if (key == L"webhookStatusBody") ReadString(a.webhookStatusBody);
+            else if (key == L"webhookPollIntervalSec") ReadInt(a.webhookPollIntervalSec);
+            else if (key == L"webhookMatchType") ReadString(a.webhookMatchType);
+            else if (key == L"webhookMatchValue") ReadString(a.webhookMatchValue);
             else if (key == L"monitorSpeed") ReadString(a.monitorSpeed);
             else if (key == L"closeBeforeExecute") ReadBool(a.closeBeforeExecute);
             else if (key == L"runAsAdmin") ReadBool(a.runAsAdmin);
